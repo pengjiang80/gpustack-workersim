@@ -37,6 +37,9 @@ ERROR_RESTART_LOOP_SECONDS = 10
 ERROR_RESTART_MAX_DELAY = 300
 
 
+_WARNED_VERSIONS: set[str] = set()
+
+
 def _timestamp(value):
     if not value:
         return None
@@ -169,6 +172,9 @@ class VirtualWorker:
         if server in (NATIVE_VERSION, "0.0.0"):
             log.info("Version check passed: worker %s matches server %s", NATIVE_VERSION, server)
             return
+        if server in _WARNED_VERSIONS:
+            return  # Every simulated Worker checks; one warning per container is enough.
+        _WARNED_VERSIONS.add(server)
         log.warning(
             "Version mismatch detected:\n  Worker version: %s\n  Server version: %s "
             "(commit: %s)\n\nPlease upgrade your worker to match the server version.",

@@ -30,7 +30,7 @@ sudo docker run -d --name gpustack-worker \
 
 **2.** 修改三处：
 
-- 镜像换成 `gpustack/workersim:0.1.3`；
+- 镜像换成 `gpustack/workersim:0.1.4`；
 - 删除 `--runtime nvidia`（如有 `--device /dev/infiniband` 也删除）；
 - 在末尾加上 Worker 数量和硬件。
 
@@ -39,7 +39,7 @@ sudo docker run -d --name workersim \
   -e "GPUSTACK_TOKEN=<集群Token>" \
   --restart=unless-stopped --privileged --network=host \
   --volume gpustack-data:/var/lib/gpustack \
-  gpustack/workersim:0.1.3 \
+  gpustack/workersim:0.1.4 \
   --server-url http://<server> --worker-ip <主机IP> \
   --workers 20 --profile h100-80gb
 ```
@@ -67,13 +67,31 @@ curl -s http://127.0.0.1:20099/status       # Fleet 状态
 | `--model-rps N` | `2` | 每个运行中模型的模拟后台请求速率（`0` 为空闲）。 |
 | `--dry-run` | — | 只显示将要启动的内容，然后退出。 |
 
-| 预设 | 设备 | 单卡显存 | 卡数 | CPU | 内存 | 磁盘 |
-|---|---|---:|---:|---:|---:|---:|
-| `b300-288gb` | NVIDIA B300 | 288 GiB | 8 | 224 | 2048 GiB | 8192 GiB |
-| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | 8 | 224 | 2048 GiB | 8192 GiB |
-| `a800-80gb` | NVIDIA A800-SXM4-80GB | 80 GiB | 8 | 128 | 1024 GiB | 4096 GiB |
-| `rtx4090-24gb` | NVIDIA GeForce RTX 4090 | 24 GiB | 8 | 64 | 512 GiB | 2048 GiB |
-| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | 8 | 192 | 1536 GiB | 4096 GiB |
+| 预设 | 设备 | 单卡显存 | 代际 · 计算能力 | 卡数 | CPU | 内存 | 磁盘 |
+|---|---|---:|---|---:|---:|---:|---:|
+| `b300-288gb` | NVIDIA B300 | 288 GiB | Blackwell 10.3 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `b200-180gb` | NVIDIA B200 | 180 GiB | Blackwell 10.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `rtx-pro-6000-96gb` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 96 GiB | Blackwell 12.0 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `rtx5090-32gb` | NVIDIA GeForce RTX 5090 | 32 GiB | Blackwell 12.0 | 8 | 64 | 512 GiB | 2048 GiB |
+| `h200-141gb` | NVIDIA H200 | 141 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `h800-80gb` | NVIDIA H800 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `h20-141gb` | NVIDIA H20 | 141 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
+| `h20-96gb` | NVIDIA H20 | 96 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
+| `l40s-48gb` | NVIDIA L40S | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `l20-48gb` | NVIDIA L20 | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `rtx4090-24gb` | NVIDIA GeForce RTX 4090 | 24 GiB | Ada 8.9 | 8 | 64 | 512 GiB | 2048 GiB |
+| `a100-80gb` | NVIDIA A100-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 2048 GiB | 4096 GiB |
+| `a100-40gb` | NVIDIA A100-SXM4-40GB | 40 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `a800-80gb` | NVIDIA A800-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `a10-24gb` | NVIDIA A10 | 24 GiB | Ampere 8.6 | 4 | 64 | 512 GiB | 2048 GiB |
+| `t4-16gb` | Tesla T4 | 16 GiB | Turing 7.5 | 4 | 48 | 256 GiB | 1024 GiB |
+| `v100-32gb` | Tesla V100-SXM2-32GB | 32 GiB | Volta 7.0 | 8 | 96 | 768 GiB | 2048 GiB |
+| `ascend-910b3-64gb` | Ascend 910B3 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
+| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
+
+可用 `--list-profiles` 从镜像中列出。各预设覆盖不同代际（Volta → Blackwell，以及 Ascend）
+和显存，可用于观察 Scheduler 如何把同一模型放到不同的卡上。
 
 **混合集群：** 用多个 `--group` 代替 `--workers`/`--profile`：
 
@@ -114,7 +132,9 @@ curl -s http://127.0.0.1:20099/status       # Fleet 状态
 - `GPUSTACK_TOKEN`、`--server-url`、`--worker-ip`、`--advertise-address`、`--worker-port`、
   `--worker-metrics-port` 与真实 Worker 含义相同。其他 GPUStack 参数会被忽略，不使用 Docker socket。
 - Worker 身份保存在 `gpustack-data` volume 的 `workersim/` 目录。保留 volume，重启后仍是同一批 Worker。
-- 同一主机运行第二个 WorkerSim 容器时，使用独立 volume 和不同的 `--worker-port` / `--worker-metrics-port`。
+- 同一主机运行第二个 WorkerSim 容器时，使用独立 volume 和不重叠的端口，例如
+  `--worker-port 20600 --worker-metrics-port 20700 --model-port-start 44000`
+  （控制端口默认为 20599，可用 `--control-port` 指定）。
 
 ### 故障与扩缩容测试
 
