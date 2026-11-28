@@ -144,3 +144,15 @@ def test_every_profile_builds_and_reports_its_device(profile):
     }
     if template["vendor"] == "ascend":
         assert all(d["network"]["status"] == "up" for d in devices)
+
+
+def test_second_container_port_layout():
+    config, _ = config_for(NATIVE + [
+        "--workers", "3", "--worker-port", "20600", "--worker-metrics-port", "20700",
+        "--model-port-start", "44000",
+    ])
+    ports = describe(config)["ports"]
+    assert ports == {"worker_api": "20600-20602", "metrics": "20700-20702",
+                     "inference": "44000-44059", "control": 20599}
+    config, _ = config_for(NATIVE + ["--worker-port", "20600", "--control-port", "20900"])
+    assert config.network.control_port == 20900
