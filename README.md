@@ -32,7 +32,7 @@ sudo docker run -d --name gpustack-worker \
 
 **2.** Make three changes:
 
-- replace the image with `gpustack/workersim:0.1.3`;
+- replace the image with `gpustack/workersim:0.1.4`;
 - delete `--runtime nvidia` (and `--device /dev/infiniband` if present);
 - add how many Workers you want and their hardware at the end.
 
@@ -41,7 +41,7 @@ sudo docker run -d --name workersim \
   -e "GPUSTACK_TOKEN=<cluster-token>" \
   --restart=unless-stopped --privileged --network=host \
   --volume gpustack-data:/var/lib/gpustack \
-  gpustack/workersim:0.1.3 \
+  gpustack/workersim:0.1.4 \
   --server-url http://<server> --worker-ip <host-ip> \
   --workers 20 --profile h100-80gb
 ```
@@ -69,13 +69,32 @@ curl -s http://127.0.0.1:20099/status       # fleet status
 | `--model-rps N` | `2` | Fake background requests/s per running model (`0` = idle). |
 | `--dry-run` | — | Show what would start, then exit. |
 
-| Preset | Device | Memory/card | Cards | CPU | RAM | Disk |
-|---|---|---:|---:|---:|---:|---:|
-| `b300-288gb` | NVIDIA B300 | 288 GiB | 8 | 224 | 2048 GiB | 8192 GiB |
-| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | 8 | 224 | 2048 GiB | 8192 GiB |
-| `a800-80gb` | NVIDIA A800-SXM4-80GB | 80 GiB | 8 | 128 | 1024 GiB | 4096 GiB |
-| `rtx4090-24gb` | NVIDIA GeForce RTX 4090 | 24 GiB | 8 | 64 | 512 GiB | 2048 GiB |
-| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | 8 | 192 | 1536 GiB | 4096 GiB |
+| Preset | Device | Memory/card | Generation · compute capability | Cards | CPU | RAM | Disk |
+|---|---|---:|---|---:|---:|---:|---:|
+| `b300-288gb` | NVIDIA B300 | 288 GiB | Blackwell 10.3 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `b200-180gb` | NVIDIA B200 | 180 GiB | Blackwell 10.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `rtx-pro-6000-96gb` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 96 GiB | Blackwell 12.0 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `rtx5090-32gb` | NVIDIA GeForce RTX 5090 | 32 GiB | Blackwell 12.0 | 8 | 64 | 512 GiB | 2048 GiB |
+| `h200-141gb` | NVIDIA H200 | 141 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `h800-80gb` | NVIDIA H800 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
+| `h20-141gb` | NVIDIA H20 | 141 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
+| `h20-96gb` | NVIDIA H20 | 96 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
+| `l40s-48gb` | NVIDIA L40S | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `l20-48gb` | NVIDIA L20 | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `rtx4090-24gb` | NVIDIA GeForce RTX 4090 | 24 GiB | Ada 8.9 | 8 | 64 | 512 GiB | 2048 GiB |
+| `a100-80gb` | NVIDIA A100-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 2048 GiB | 4096 GiB |
+| `a100-40gb` | NVIDIA A100-SXM4-40GB | 40 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `a800-80gb` | NVIDIA A800-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
+| `a10-24gb` | NVIDIA A10 | 24 GiB | Ampere 8.6 | 4 | 64 | 512 GiB | 2048 GiB |
+| `t4-16gb` | Tesla T4 | 16 GiB | Turing 7.5 | 4 | 48 | 256 GiB | 1024 GiB |
+| `v100-32gb` | Tesla V100-SXM2-32GB | 32 GiB | Volta 7.0 | 8 | 96 | 768 GiB | 2048 GiB |
+| `ascend-910b3-64gb` | Ascend 910B3 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
+| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
+
+Run `--list-profiles` to print them from the image. Presets differ in generation
+(Volta → Blackwell, plus Ascend) and memory, so you can see how the Scheduler places
+the same model on different cards.
 
 **Mixed fleet:** repeat `--group` instead of `--workers`/`--profile`:
 
@@ -122,7 +141,9 @@ latency and utilization numbers are synthetic and are not benchmarks.
 - Worker identities are kept in the `gpustack-data` volume (in `workersim/`). Keep the
   volume to keep the same Workers after a restart.
 - To run a second WorkerSim container on the same host, give it its own volume and
-  different `--worker-port` / `--worker-metrics-port` values.
+  separate ports, e.g. `--worker-port 20600 --worker-metrics-port 20700
+  --model-port-start 44000` (the control port then defaults to 20599; override it with
+  `--control-port`). Port ranges must not overlap with the first container's.
 
 ### Fault and scale tests
 

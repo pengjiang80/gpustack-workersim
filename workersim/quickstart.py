@@ -26,6 +26,21 @@ HOST_PRESETS = {
     "a800-80gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
     "rtx4090-24gb": {"gpu_count": 8, "cpu_cores": 64, "memory_gib": 512, "disk_gib": 2048},
     "ascend-910b4-64gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 1536, "disk_gib": 4096},
+    "h200-141gb": {"gpu_count": 8, "cpu_cores": 224, "memory_gib": 2048, "disk_gib": 8192},
+    "h800-80gb": {"gpu_count": 8, "cpu_cores": 224, "memory_gib": 2048, "disk_gib": 8192},
+    "h20-141gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 2048, "disk_gib": 8192},
+    "h20-96gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 2048, "disk_gib": 8192},
+    "b200-180gb": {"gpu_count": 8, "cpu_cores": 224, "memory_gib": 2048, "disk_gib": 8192},
+    "rtx-pro-6000-96gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
+    "rtx5090-32gb": {"gpu_count": 8, "cpu_cores": 64, "memory_gib": 512, "disk_gib": 2048},
+    "l40s-48gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
+    "l20-48gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
+    "a100-80gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 2048, "disk_gib": 4096},
+    "a100-40gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
+    "a10-24gb": {"gpu_count": 4, "cpu_cores": 64, "memory_gib": 512, "disk_gib": 2048},
+    "t4-16gb": {"gpu_count": 4, "cpu_cores": 48, "memory_gib": 256, "disk_gib": 1024},
+    "v100-32gb": {"gpu_count": 8, "cpu_cores": 96, "memory_gib": 768, "disk_gib": 2048},
+    "ascend-910b3-64gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 1536, "disk_gib": 4096},
 }
 DEFAULT_PROFILE = "h100-80gb"
 CONTAINER_DATA_DIR = "/var/lib/gpustack"
@@ -57,6 +72,13 @@ NATIVE_OPTIONS = (
     ("--worker-metrics-port", "worker_metrics_port", int),
     ("--kv-transfer-ifname", "kv_transfer_ifname", str),
 )
+# Port layout for running more than one WorkerSim container on a host.
+PORT_OPTIONS = (
+    ("--control-port", "control_port", int,
+     "Fleet control port on 127.0.0.1 (default 20099, or --worker-port minus 1)"),
+    ("--model-port-start", "model_port_start", int,
+     "First model endpoint port; 20 per Worker (default 40000)"),
+)
 GROUP_KEYS = {
     "workers": ("count", int), "profile": ("gpu_profile", str), "gpus": ("gpu_count", int),
     "prefix": ("name_prefix", str), "gpu-name": ("gpu_name", str),
@@ -85,6 +107,8 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(option, dest=dest, type=kind, help=help_text)
     for option, dest, kind in NATIVE_OPTIONS:
         p.add_argument(option, dest=dest, type=kind, help=argparse.SUPPRESS)
+    for option, dest, kind, help_text in PORT_OPTIONS:
+        p.add_argument(option, dest=dest, type=kind, help=help_text)
     p.add_argument("--group", action="append", default=[], metavar="KEY=VALUE,...",
                    help="Add a Worker group, e.g. workers=10,profile=b300-288gb,gpus=4")
     p.add_argument("--label", action="append", default=[], metavar="KEY=VALUE",
@@ -101,7 +125,7 @@ def parser() -> argparse.ArgumentParser:
 def parse(argv, environ=None):
     environ = os.environ if environ is None else environ
     args, unknown = parser().parse_known_args(argv)
-    for _, dest, kind, _ in FLEET_OPTIONS:
+    for _, dest, kind, _ in (*FLEET_OPTIONS, *PORT_OPTIONS):
         value = environ.get("WORKERSIM_" + dest.upper())
         if getattr(args, dest) is None and value not in (None, ""):
             setattr(args, dest, kind(value))
@@ -193,6 +217,13 @@ def build_config(args, environ=None) -> Config:
         n.advertise_address = args.advertise_address or n.worker_ip
     if args.worker_port:
         n.api_port_base = args.worker_port
+        n.control_port = args.worker_port - 1
+    if args.control_port:
+        n.control_port = args.control_port
+    if args.model_port_start:
+        width = n.instance_port_end - n.instance_port_start
+        n.instance_port_start = args.model_port_start
+        n.instance_port_end = args.model_port_start + width
     if args.worker_metrics_port:
         n.metrics_port_base = args.worker_metrics_port
     labels = {}

@@ -122,3 +122,37 @@ async def test_native_command_registers_fleet(config, control_plane, monkeypatch
     finally:
         fleet.stop.set()
         await task
+
+
+@pytest.mark.parametrize("profile", sorted(HOST_PRESETS))
+def test_every_profile_builds_and_reports_its_device(profile):
+    from types import SimpleNamespace
+
+    from workersim.config import PROFILES
+    from workersim.worker import VirtualWorker
+
+    config, _ = config_for(NATIVE + ["--profile", profile, "--workers", "2"])
+    template = PROFILES[profile]
+    fleet = SimpleNamespace(config=config, store=SimpleNamespace(workers={}))
+    status = VirtualWorker(fleet, config.workers()[0]).status_payload()["status"]
+    devices = status["gpu_devices"]
+    assert len(devices) == HOST_PRESETS[profile]["gpu_count"]
+    assert {d["name"] for d in devices} == {template["name"]}
+    assert {d["memory"]["total"] for d in devices} == {template["memory_gib"] * 1024**3}
+    assert {d.get("compute_capability") for d in devices} == {
+        template.get("compute_capability")
+    }
+    if template["vendor"] == "ascend":
+        assert all(d["network"]["status"] == "up" for d in devices)
+
+
+def test_second_container_port_layout():
+    config, _ = config_for(NATIVE + [
+        "--workers", "3", "--worker-port", "20600", "--worker-metrics-port", "20700",
+        "--model-port-start", "44000",
+    ])
+    ports = describe(config)["ports"]
+    assert ports == {"worker_api": "20600-20602", "metrics": "20700-20702",
+                     "inference": "44000-44059", "control": 20599}
+    config, _ = config_for(NATIVE + ["--worker-port", "20600", "--control-port", "20900"])
+    assert config.network.control_port == 20900
