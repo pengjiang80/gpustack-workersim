@@ -355,7 +355,10 @@ class Config:
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", group.name_prefix):
                 raise ValueError("Worker name prefixes must contain only letters, digits, _ or -")
             if group.gpu_profile not in PROFILES:
-                raise ValueError(f"Unknown GPU profile: {group.gpu_profile}")
+                raise ValueError(
+                    f"Unknown GPU profile: {group.gpu_profile}. "
+                    f"Available: {', '.join(sorted(PROFILES))}"
+                )
             if group.gpu_name is not None and (
                 not isinstance(group.gpu_name, str) or not group.gpu_name.strip()
             ):
