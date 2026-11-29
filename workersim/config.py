@@ -73,30 +73,6 @@ PROFILES = {
         "driver_version": "550.127.05",
         "runtime_version": "12.4",
     },
-    "h200-141gb": {
-        "name": "NVIDIA H200",
-        "vendor": "NVIDIA",
-        "type": "cuda",
-        "memory_gib": 141,
-        "compute_capability": "9.0",
-        "arch_family": "Hopper",
-        "power": 700,
-        "core_count": 16896,
-        "driver_version": "550.127.05",
-        "runtime_version": "12.4",
-    },
-    "h800-80gb": {
-        "name": "NVIDIA H800",
-        "vendor": "NVIDIA",
-        "type": "cuda",
-        "memory_gib": 80,
-        "compute_capability": "9.0",
-        "arch_family": "Hopper",
-        "power": 700,
-        "core_count": 16896,
-        "driver_version": "550.127.05",
-        "runtime_version": "12.4",
-    },
     "h20-141gb": {
         "name": "NVIDIA H20",
         "vendor": "NVIDIA",
@@ -169,30 +145,6 @@ PROFILES = {
         "driver_version": "550.127.05",
         "runtime_version": "12.4",
     },
-    "l20-48gb": {
-        "name": "NVIDIA L20",
-        "vendor": "NVIDIA",
-        "type": "cuda",
-        "memory_gib": 48,
-        "compute_capability": "8.9",
-        "arch_family": "Ada",
-        "power": 275,
-        "core_count": 11776,
-        "driver_version": "550.127.05",
-        "runtime_version": "12.4",
-    },
-    "a100-80gb": {
-        "name": "NVIDIA A100-SXM4-80GB",
-        "vendor": "NVIDIA",
-        "type": "cuda",
-        "memory_gib": 80,
-        "compute_capability": "8.0",
-        "arch_family": "Ampere",
-        "power": 400,
-        "core_count": 6912,
-        "driver_version": "550.127.05",
-        "runtime_version": "12.4",
-    },
     "a100-40gb": {
         "name": "NVIDIA A100-SXM4-40GB",
         "vendor": "NVIDIA",
@@ -202,18 +154,6 @@ PROFILES = {
         "arch_family": "Ampere",
         "power": 400,
         "core_count": 6912,
-        "driver_version": "550.127.05",
-        "runtime_version": "12.4",
-    },
-    "a10-24gb": {
-        "name": "NVIDIA A10",
-        "vendor": "NVIDIA",
-        "type": "cuda",
-        "memory_gib": 24,
-        "compute_capability": "8.6",
-        "arch_family": "Ampere",
-        "power": 150,
-        "core_count": 9216,
         "driver_version": "550.127.05",
         "runtime_version": "12.4",
     },
@@ -241,16 +181,19 @@ PROFILES = {
         "driver_version": "550.127.05",
         "runtime_version": "12.4",
     },
-    "ascend-910b3-64gb": {
-        "name": "Ascend 910B3",
+    "ascend-a3-64gb": {
+        "name": "Ascend 910C",
         "vendor": "ascend",
         "type": "cann",
         "memory_gib": 64,
-        "arch_family": "Ascend910B3",
-        "power": 350,
+        # Atlas A3 / 910C: each card carries two dies, reported as two devices sharing a
+        # device_index. The SoC name selects the CANN "a3" variant in GPUStack.
+        "arch_family": "Ascend910_9372",
+        "dies_per_card": 2,
+        "power": 800,
         "core_count": 0,
-        "driver_version": "24.1.0",
-        "runtime_version": "8.0",
+        "driver_version": "25.0.0",
+        "runtime_version": "8.2",
     },
 }
 
@@ -412,7 +355,10 @@ class Config:
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", group.name_prefix):
                 raise ValueError("Worker name prefixes must contain only letters, digits, _ or -")
             if group.gpu_profile not in PROFILES:
-                raise ValueError(f"Unknown GPU profile: {group.gpu_profile}")
+                raise ValueError(
+                    f"Unknown GPU profile: {group.gpu_profile}. "
+                    f"Available: {', '.join(sorted(PROFILES))}"
+                )
             if group.gpu_name is not None and (
                 not isinstance(group.gpu_name, str) or not group.gpu_name.strip()
             ):
@@ -445,6 +391,12 @@ class Config:
                 raise ValueError("Reserved RAM must be smaller than worker memory")
             if not 0 <= group.reserved_vram_gib * GIB < int(gpu["memory_gib"] * GIB):
                 raise ValueError("Reserved VRAM must be smaller than GPU memory")
+            dies = gpu.get("dies_per_card", 1)
+            if group.gpu_count % dies:
+                raise ValueError(
+                    f"{group.gpu_profile} has {dies} dies per card; "
+                    f"gpu_count must be a multiple of {dies}"
+                )
             domain = group.nvlink_domain_workers
             if domain is not None and (type(domain) is not int or domain < 1):
                 raise ValueError("nvlink_domain_workers must be a positive integer or null")

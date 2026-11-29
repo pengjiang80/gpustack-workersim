@@ -156,3 +156,25 @@ def test_second_container_port_layout():
                      "inference": "44000-44059", "control": 20599}
     config, _ = config_for(NATIVE + ["--worker-port", "20600", "--control-port", "20900"])
     assert config.network.control_port == 20900
+
+
+def test_dual_die_cards_report_two_devices_per_card():
+    """Atlas A3 / 910C: npu-smi reports each die separately, sharing one card index."""
+    from types import SimpleNamespace
+
+    from workersim.worker import VirtualWorker
+
+    config, _ = config_for(NATIVE + ["--profile", "ascend-a3-64gb"])
+    fleet = SimpleNamespace(config=config, store=SimpleNamespace(workers={}))
+    devices = VirtualWorker(fleet, config.workers()[0]).status_payload()["status"]["gpu_devices"]
+    assert len(devices) == 16
+    assert [(d["device_index"], d["device_chip_index"]) for d in devices[:4]] == [
+        (0, 0), (0, 1), (1, 0), (1, 1)
+    ]
+    assert len({d["device_index"] for d in devices}) == 8
+    # The SoC name selects GPUStack's CANN "a3" variant; each die has its own RoCE NIC.
+    assert devices[0]["arch_family"] == "Ascend910_9372"
+    assert len({d["network"]["inet"] for d in devices}) == 16
+    assert "dies_per_card" not in devices[0]
+    with pytest.raises(ValueError, match="multiple of 2"):
+        config_for(NATIVE + ["--profile", "ascend-a3-64gb", "--gpus-per-worker", "9"])

@@ -30,7 +30,7 @@ sudo docker run -d --name gpustack-worker \
 
 **2.** 修改三处：
 
-- 镜像换成 `gpustack/workersim:0.1.4`；
+- 镜像换成 `gpustack/workersim:0.1.5`；
 - 删除 `--runtime nvidia`（如有 `--device /dev/infiniband` 也删除）；
 - 在末尾加上 Worker 数量和硬件。
 
@@ -39,7 +39,7 @@ sudo docker run -d --name workersim \
   -e "GPUSTACK_TOKEN=<集群Token>" \
   --restart=unless-stopped --privileged --network=host \
   --volume gpustack-data:/var/lib/gpustack \
-  gpustack/workersim:0.1.4 \
+  gpustack/workersim:0.1.5 \
   --server-url http://<server> --worker-ip <主机IP> \
   --workers 20 --profile h100-80gb
 ```
@@ -73,25 +73,21 @@ curl -s http://127.0.0.1:20099/status       # Fleet 状态
 | `b200-180gb` | NVIDIA B200 | 180 GiB | Blackwell 10.0 | 8 | 224 | 2048 GiB | 8192 GiB |
 | `rtx-pro-6000-96gb` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 96 GiB | Blackwell 12.0 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `rtx5090-32gb` | NVIDIA GeForce RTX 5090 | 32 GiB | Blackwell 12.0 | 8 | 64 | 512 GiB | 2048 GiB |
-| `h200-141gb` | NVIDIA H200 | 141 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
-| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
-| `h800-80gb` | NVIDIA H800 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
 | `h20-141gb` | NVIDIA H20 | 141 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
 | `h20-96gb` | NVIDIA H20 | 96 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
+| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
 | `l40s-48gb` | NVIDIA L40S | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
-| `l20-48gb` | NVIDIA L20 | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `rtx4090-24gb` | NVIDIA GeForce RTX 4090 | 24 GiB | Ada 8.9 | 8 | 64 | 512 GiB | 2048 GiB |
-| `a100-80gb` | NVIDIA A100-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 2048 GiB | 4096 GiB |
-| `a100-40gb` | NVIDIA A100-SXM4-40GB | 40 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `a800-80gb` | NVIDIA A800-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
-| `a10-24gb` | NVIDIA A10 | 24 GiB | Ampere 8.6 | 4 | 64 | 512 GiB | 2048 GiB |
-| `t4-16gb` | Tesla T4 | 16 GiB | Turing 7.5 | 4 | 48 | 256 GiB | 1024 GiB |
+| `a100-40gb` | NVIDIA A100-SXM4-40GB | 40 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `v100-32gb` | Tesla V100-SXM2-32GB | 32 GiB | Volta 7.0 | 8 | 96 | 768 GiB | 2048 GiB |
-| `ascend-910b3-64gb` | Ascend 910B3 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
-| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
+| `t4-16gb` | Tesla T4 | 16 GiB | Turing 7.5 | 4 | 48 | 256 GiB | 1024 GiB |
+| `ascend-a3-64gb` | Ascend 910C (Atlas A3) | 64 GiB | Ascend A3 (CANN) | 16 | 192 | 2048 GiB | 8192 GiB |
+| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | Ascend 910B (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
 
-可用 `--list-profiles` 从镜像中列出。各预设覆盖不同代际（Volta → Blackwell，以及 Ascend）
-和显存，可用于观察 Scheduler 如何把同一模型放到不同的卡上。
+可用 `--list-profiles` 从镜像中列出。各预设的区别在于单卡显存和代际，也就是 Scheduler 实际
+比较的属性；调度上完全等价的卡不重复提供，可用 `--gpu-name` 改名（例如把 H200 显示为
+H20 141 GiB）。`ascend-a3-64gb` 为一卡双芯，与 `npu-smi` 一样上报为 8 张卡共 16 个设备。
 
 **混合集群：** 用多个 `--group` 代替 `--workers`/`--profile`：
 

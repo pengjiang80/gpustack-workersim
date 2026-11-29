@@ -26,21 +26,17 @@ HOST_PRESETS = {
     "a800-80gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
     "rtx4090-24gb": {"gpu_count": 8, "cpu_cores": 64, "memory_gib": 512, "disk_gib": 2048},
     "ascend-910b4-64gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 1536, "disk_gib": 4096},
-    "h200-141gb": {"gpu_count": 8, "cpu_cores": 224, "memory_gib": 2048, "disk_gib": 8192},
-    "h800-80gb": {"gpu_count": 8, "cpu_cores": 224, "memory_gib": 2048, "disk_gib": 8192},
+    # One Atlas A3 node: 8 dual-die cards reported as 16 devices.
+    "ascend-a3-64gb": {"gpu_count": 16, "cpu_cores": 192, "memory_gib": 2048, "disk_gib": 8192},
     "h20-141gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 2048, "disk_gib": 8192},
     "h20-96gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 2048, "disk_gib": 8192},
     "b200-180gb": {"gpu_count": 8, "cpu_cores": 224, "memory_gib": 2048, "disk_gib": 8192},
     "rtx-pro-6000-96gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
     "rtx5090-32gb": {"gpu_count": 8, "cpu_cores": 64, "memory_gib": 512, "disk_gib": 2048},
     "l40s-48gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
-    "l20-48gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
-    "a100-80gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 2048, "disk_gib": 4096},
     "a100-40gb": {"gpu_count": 8, "cpu_cores": 128, "memory_gib": 1024, "disk_gib": 4096},
-    "a10-24gb": {"gpu_count": 4, "cpu_cores": 64, "memory_gib": 512, "disk_gib": 2048},
     "t4-16gb": {"gpu_count": 4, "cpu_cores": 48, "memory_gib": 256, "disk_gib": 1024},
     "v100-32gb": {"gpu_count": 8, "cpu_cores": 96, "memory_gib": 768, "disk_gib": 2048},
-    "ascend-910b3-64gb": {"gpu_count": 8, "cpu_cores": 192, "memory_gib": 1536, "disk_gib": 4096},
 }
 DEFAULT_PROFILE = "h100-80gb"
 CONTAINER_DATA_DIR = "/var/lib/gpustack"
