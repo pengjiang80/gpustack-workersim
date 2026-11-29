@@ -32,7 +32,7 @@ sudo docker run -d --name gpustack-worker \
 
 **2.** Make three changes:
 
-- replace the image with `gpustack/workersim:0.1.4`;
+- replace the image with `gpustack/workersim:0.1.5`;
 - delete `--runtime nvidia` (and `--device /dev/infiniband` if present);
 - add how many Workers you want and their hardware at the end.
 
@@ -41,7 +41,7 @@ sudo docker run -d --name workersim \
   -e "GPUSTACK_TOKEN=<cluster-token>" \
   --restart=unless-stopped --privileged --network=host \
   --volume gpustack-data:/var/lib/gpustack \
-  gpustack/workersim:0.1.4 \
+  gpustack/workersim:0.1.5 \
   --server-url http://<server> --worker-ip <host-ip> \
   --workers 20 --profile h100-80gb
 ```
@@ -75,26 +75,22 @@ curl -s http://127.0.0.1:20099/status       # fleet status
 | `b200-180gb` | NVIDIA B200 | 180 GiB | Blackwell 10.0 | 8 | 224 | 2048 GiB | 8192 GiB |
 | `rtx-pro-6000-96gb` | NVIDIA RTX PRO 6000 Blackwell Server Edition | 96 GiB | Blackwell 12.0 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `rtx5090-32gb` | NVIDIA GeForce RTX 5090 | 32 GiB | Blackwell 12.0 | 8 | 64 | 512 GiB | 2048 GiB |
-| `h200-141gb` | NVIDIA H200 | 141 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
-| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
-| `h800-80gb` | NVIDIA H800 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
 | `h20-141gb` | NVIDIA H20 | 141 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
 | `h20-96gb` | NVIDIA H20 | 96 GiB | Hopper 9.0 | 8 | 192 | 2048 GiB | 8192 GiB |
+| `h100-80gb` | NVIDIA H100 80GB HBM3 | 80 GiB | Hopper 9.0 | 8 | 224 | 2048 GiB | 8192 GiB |
 | `l40s-48gb` | NVIDIA L40S | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
-| `l20-48gb` | NVIDIA L20 | 48 GiB | Ada 8.9 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `rtx4090-24gb` | NVIDIA GeForce RTX 4090 | 24 GiB | Ada 8.9 | 8 | 64 | 512 GiB | 2048 GiB |
-| `a100-80gb` | NVIDIA A100-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 2048 GiB | 4096 GiB |
-| `a100-40gb` | NVIDIA A100-SXM4-40GB | 40 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `a800-80gb` | NVIDIA A800-SXM4-80GB | 80 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
-| `a10-24gb` | NVIDIA A10 | 24 GiB | Ampere 8.6 | 4 | 64 | 512 GiB | 2048 GiB |
-| `t4-16gb` | Tesla T4 | 16 GiB | Turing 7.5 | 4 | 48 | 256 GiB | 1024 GiB |
+| `a100-40gb` | NVIDIA A100-SXM4-40GB | 40 GiB | Ampere 8.0 | 8 | 128 | 1024 GiB | 4096 GiB |
 | `v100-32gb` | Tesla V100-SXM2-32GB | 32 GiB | Volta 7.0 | 8 | 96 | 768 GiB | 2048 GiB |
-| `ascend-910b3-64gb` | Ascend 910B3 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
-| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | Ascend (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
+| `t4-16gb` | Tesla T4 | 16 GiB | Turing 7.5 | 4 | 48 | 256 GiB | 1024 GiB |
+| `ascend-a3-64gb` | Ascend 910C (Atlas A3) | 64 GiB | Ascend A3 (CANN) | 16 | 192 | 2048 GiB | 8192 GiB |
+| `ascend-910b4-64gb` | Ascend 910B4 | 64 GiB | Ascend 910B (CANN) | 8 | 192 | 1536 GiB | 4096 GiB |
 
-Run `--list-profiles` to print them from the image. Presets differ in generation
-(Volta → Blackwell, plus Ascend) and memory, so you can see how the Scheduler places
-the same model on different cards.
+Run `--list-profiles` to print them from the image. Presets differ in per-card memory and
+generation, which is what the Scheduler compares; cards that would behave identically are
+not duplicated, so use `--gpu-name` to relabel one (for example an H200 as an H20 141 GiB).
+`ascend-a3-64gb` has two dies per card, reported as 16 devices on 8 cards, like `npu-smi`.
 
 **Mixed fleet:** repeat `--group` instead of `--workers`/`--profile`:
 

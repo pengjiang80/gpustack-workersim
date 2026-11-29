@@ -77,19 +77,23 @@ class Hardware:
                     index = int(index)
                     active_vram[index] = active_vram.get(index, 0) + amount
         wave = (1 + math.sin(time.monotonic() / 17 + self.phase)) / 2
+        dies = profile.get("dies_per_card", 1)
         devices = []
         for index in range(group.gpu_count):
             total = int(profile["memory_gib"] * GIB)
             occupied = active_vram.get(index, 0)
             load = (40 + wave * 35 + index % 5) if occupied else 0.5 + wave
             used = min(total, int(total * 0.004 + occupied * 0.92))
-            static = {k: v for k, v in profile.items() if k not in ("memory_gib", "core_count")}
+            static = {
+                k: v for k, v in profile.items()
+                if k not in ("memory_gib", "core_count", "dies_per_card")
+            }
             devices.append(
                 {
                     **static,
                     "index": index,
-                    "device_index": index,
-                    "device_chip_index": 0,
+                    "device_index": index // dies,
+                    "device_chip_index": index % dies,
                     "uuid": f"GPU-SIM-{self.config.simulation.namespace}-{self.spec.name}-{index}",
                     "core": {"total": profile["core_count"], "utilization_rate": round(load, 2)},
                     "memory": {
