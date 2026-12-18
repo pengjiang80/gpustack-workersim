@@ -22,8 +22,10 @@ python3 pd_sched_repro.py --out results down    # containers, volumes, Worker IP
 
 `up` starts the Server on `127.0.0.1:8080` and one privileged WorkerSim container with
 `--worker-ip-cidr 10.250.0.0/22`. The fleet has 50 B300, 50 H200, 20 L40, 20 H100,
-10 RTX PRO 6000 and 50 B200 Workers, labelled `pool=<type>`. `up --scale 0.1` starts
-20 Workers for a quick check.
+10 RTX PRO 6000 and 50 B200 Workers, labelled `pool=<type>`. For a quick check, run
+`up --scale 0.1` (20 Workers) and then `pd` without `base`: the group commits after two
+solves in about 80 s. At that scale `base` leaves at most 3 free Workers of one GPU type,
+so the 5 prefill members cannot be placed and the group is retried indefinitely.
 It pulls `gpustack/gpustack:v2.3.1` and `gpustack/workersim:0.1.6-native` if they are
 missing. `up --fleet-image IMAGE` uses another build, such as one made from
 `Dockerfile.native`.
