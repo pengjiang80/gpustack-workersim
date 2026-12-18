@@ -1,0 +1,17 @@
+# The Worker code and dependencies come from the exact release tested by this repository.
+FROM gpustack/gpustack:v2.3.1@sha256:2573799fd23f9973838323e93ca0c23b41ea29b8fd8a28bdb1f12ba93c5d0f6a
+USER root
+WORKDIR /opt/workersim
+COPY LICENSE ./
+COPY workersim ./workersim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false HOME=/home/workersim
+RUN mkdir -p /data /models/workersim-llama /home/workersim /var/lib/gpustack/workersim \
+    && chown 10001:10001 /data /home/workersim /var/lib/gpustack/workersim \
+    && python -c 'import json; from workersim.http_server import MODEL_CONFIG; print(json.dumps(MODEL_CONFIG))' > /models/workersim-llama/config.json \
+    && python -c 'from workersim.native import verify_release; verify_release()'
+# Starts as root only for optional host setup (Worker IP aliases with --worker-ip-cidr,
+# port reservation with --privileged), then drops to UID 10001 before any Worker starts.
+# With --cap-drop ALL, add --user 10001:10001 to skip host setup.
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["python", "-m", "workersim.native"]
+CMD ["--config", "/config/fleet.yaml", "run"]

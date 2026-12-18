@@ -9,6 +9,7 @@ import yaml
 
 GIB = 1024**3
 MAX_WORKERS = 1000
+GPU_ATTRIBUTE_OVERRIDES = ("compute_capability", "arch_family", "driver_version", "runtime_version")
 # Device templates. Names follow NVML / npu-smi; power and core counts are synthetic
 # envelopes for monitoring, not vendor specifications.
 PROFILES = {
@@ -222,6 +223,8 @@ class NetworkConfig:
     instance_port_end: int = 40019
     instance_port_stride: int | None = None
     control_port: int = 20099
+    # Dummy interface that carries the worker_ip_cidr aliases (created only when missing).
+    worker_ip_interface: str = "workersim0"
     # Synthetic per-NPU RoCE addresses (native Ascend detection reports roce_ip). null disables.
     npu_roce_cidr: str | None = "10.200.0.0/16"
 
@@ -274,6 +277,12 @@ class WorkerGroup:
     labels: dict = field(default_factory=dict)
     gpu_name: str | None = None
     gpu_memory_gib: int | float | None = None
+    # Optional device attributes for GPUs without a built-in template. Vendor and
+    # runtime type always come from gpu_profile.
+    gpu_compute_capability: str | None = None
+    gpu_arch_family: str | None = None
+    gpu_driver_version: str | None = None
+    gpu_runtime_version: str | None = None
     # Workers per multi-node NVLink domain (e.g. 18 for NVL72 with 4 GPUs/worker). Each domain
     # reports a distinct nvidia.com/gpu.clique topology hint, like the native NVML fabric probe.
     nvlink_domain_workers: int | None = None
@@ -287,6 +296,10 @@ class WorkerGroup:
             profile["name"] = self.gpu_name.strip()
         if self.gpu_memory_gib is not None:
             profile["memory_gib"] = self.gpu_memory_gib
+        for key in GPU_ATTRIBUTE_OVERRIDES:
+            value = getattr(self, "gpu_" + key)
+            if value is not None:
+                profile[key] = value.strip()
         return profile
 
 
@@ -363,6 +376,17 @@ class Config:
                 not isinstance(group.gpu_name, str) or not group.gpu_name.strip()
             ):
                 raise ValueError("gpu_name must be a nonempty string or null")
+            for key in GPU_ATTRIBUTE_OVERRIDES:
+                value = getattr(group, "gpu_" + key)
+                if value is not None and (not isinstance(value, str) or not value.strip()):
+                    raise ValueError(
+                        f"gpu_{key} must be a nonempty, quoted string (e.g. \"8.6\") or null"
+                    )
+            if group.gpu_compute_capability is not None:
+                if "compute_capability" not in PROFILES[group.gpu_profile]:
+                    raise ValueError("gpu_compute_capability requires an NVIDIA GPU profile")
+                if not re.fullmatch(r"\d{1,2}\.\d{1,2}", group.gpu_compute_capability.strip()):
+                    raise ValueError("gpu_compute_capability must look like \"8.6\"")
             if group.gpu_memory_gib is not None:
                 memory = group.gpu_memory_gib
                 try:
@@ -417,6 +441,10 @@ class Config:
             raise ValueError("Worker names must be unique across groups")
         count = len(workers)
         n = self.network
+        if not isinstance(n.worker_ip_interface, str) or not re.fullmatch(
+            r"workersim[a-z0-9]{0,6}", n.worker_ip_interface
+        ):
+            raise ValueError("network.worker_ip_interface must be workersim plus 0-6 [a-z0-9]")
         if n.worker_ip_cidr is not None:
             network = ip_network(n.worker_ip_cidr)
             if not isinstance(network, IPv4Network) or not any(

@@ -7,7 +7,7 @@ from pathlib import Path
 
 DIRECTORY = Path("/opt/gpustack-workersim-demo2")
 NAME = "gpustack-workersim-demo2"
-IMAGE = "gpustack/workersim:0.1.5"
+IMAGE = "gpustack/workersim:0.1.6"
 
 
 def docker(*args, check=True):
