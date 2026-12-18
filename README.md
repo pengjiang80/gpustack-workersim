@@ -374,6 +374,11 @@ workersim --server-url http://<server> --workers 2 --dry-run
 
 Releases: [publishing guide](docs/publishing.md).
 
+Agent skill: [`skills/gpustack-workersim`](skills/gpustack-workersim/SKILL.md) lets coding
+agents pick the image for a GPUStack version and run, verify and tear down fleets. It reads
+versions and flags from the published images, so releases need no skill change; install it
+with `skills/gpustack-workersim/scripts/install.sh`.
+
 ## License
 
 See [LICENSE](LICENSE). Derived GPUStack code keeps its
