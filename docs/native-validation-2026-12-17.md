@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 每个 Worker 使用独立 IP，主机网络由启动过程自动配置，之后降权运行；日常测试仍用共享 IP | `--worker-ip-cidr`。容器以 root 启动，在专用 dummy 网卡 `workersim0` 上补齐 `/32` 地址；`--privileged` 时还会预留端口，然后切换到 UID 10001 再启动 Worker。`network-down` 删除这些地址。不加该参数即为共享 IP | 冒烟测试：4 个 Worker 得到 4 个 IP，端口均为 20100。全量：200 个 IP，端口均为 20100，`workersim0` 上 200 个地址。容器内只有 `docker-init` 是 root，supervisor 和 200 个 Worker 为 UID 10001 |
 | 不写 YAML，用命令行灵活定义卡型、卡数和标签 | 可重复的 `--group 预设:台数x卡数,键=值,...`。可覆盖 `gpu-name`、`gpu-memory-gib`、`compute-capability`，`label.键=值` 设置 Worker 标签 | 冒烟测试：H100 2×8、改名为 RTX 3090 的 1×4（24 GiB，CC 8.6）、Ascend 910B4 1×8，卡型、显存和标签均与请求一致。全量：6 组共 1,600 卡，包括改名为 H200 和 L40 的分组，`pool` 标签用于背景模型的 `worker_selector` |
-| 便于部署和 CI | `wait`（全部注册、订阅连通；设置 API Key 时还要求 Server 上 Ready）、`status`；`scripts/native_smoke.py`；`.github/workflows/native.yml` 覆盖共享 IP 和独立 IP 两种模式 | 两种模式的冒烟测试均通过：Worker 就绪、卡型和标签一致、进程为 UID 10001、模型调度到 Running 且网关返回结果。工作流未推送，尚未在 GitHub Actions 上运行，VM 上执行的是同一脚本 |
+| 便于部署和 CI | `wait`（全部注册、订阅连通；设置 API Key 时还要求 Server 上 Ready）、`status`；`scripts/native_smoke.py`；`.github/workflows/native.yml` 覆盖共享 IP 和独立 IP 两种模式 | 两种模式的冒烟测试均通过：Worker 就绪、卡型和标签一致、进程为 UID 10001、模型调度到 Running 且网关返回结果。PR #6 的 GitHub Actions 中两种模式均通过（各约 2 分钟） |
 
 ## 测试记录
 
@@ -27,7 +27,7 @@
 | 冒烟测试，独立 IP | 通过。4 个 Worker 为 `10.250.0.1–4`，端口均为 20100。端口探测修复后重跑：2 个实例分别在 `10.250.0.1`、`10.250.0.2` 上监听 40000，与独立主机一致。两种模式结束后均无残留容器、数据卷和 `workersim0` |
 | 全量启动 | 200 个 Worker、1,600 张卡、6 种卡型、200 个 IP，**67 秒**全部就绪（含 6 路订阅）。空闲时 WorkerSim 容器内存 12.1 GiB（约 61 MiB/Worker），CPU 约 0.4 核；Server 3.4 GiB |
 | 全量背景负载 | 6 个 TP8 vLLM 部署共 100 个副本，在 800 张不同 GPU 上 Running，约 5.5 分钟。修复后 100 个实例均使用端口 40000，分布在 100 个不同 IP 上，与独立主机一致 |
-| 调度压测 | 原生 Worker 复现了 PD 慢调度（三轮原版提交 780–789 秒），并发现提交后成员被改派（三轮均出现）、GPU 重复分配（出现一次）的问题。复现脚本见 [`examples/pd-scheduling`](../examples/pd-scheduling/) |
+| 调度压测 | 原生 Worker 复现了 PD 慢调度（三轮原版提交 780–789 秒），并发现提交后成员被改派（三轮均出现）、GPU 重复分配（出现一次）的问题。复现脚本见 [`examples/pd-scheduling`](../examples/pd-scheduling/)，已提交上游 [gpustack#7254](https://github.com/gpustack/gpustack/issues/7254)、[gpustack#7255](https://github.com/gpustack/gpustack/issues/7255) |
 
 ## 验证中发现并修复的问题
 
@@ -50,6 +50,5 @@
 
 ## 未覆盖
 
-- GitHub Actions 上的实际运行。
 - 跨主机部署：Server 位于其他主机时需要配置 `ip route` 和云网络路由，本次 Server 与 WorkerSim 同机。
 - 真实推理、权重加载与 KV 传输。原生模式只运行 Worker 控制逻辑，引擎和硬件仍为模拟。

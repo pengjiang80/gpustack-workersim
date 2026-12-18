@@ -69,3 +69,6 @@ credentials.
 | `gate,guard,memo` | 17 s | 1 | 40 s |
 
 In all three stock runs, some members were moved to other Workers after the group commit.
+Reported upstream as [gpustack#7254](https://github.com/gpustack/gpustack/issues/7254)
+(re-placement after the group commit) and
+[gpustack#7255](https://github.com/gpustack/gpustack/issues/7255) (scheduling time).
