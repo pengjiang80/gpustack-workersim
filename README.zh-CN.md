@@ -347,6 +347,10 @@ workersim --server-url http://<server> --workers 2 --dry-run
 
 发布流程：[发布指南](docs/publishing.md)。
 
+Agent skill：[`skills/gpustack-workersim`](skills/gpustack-workersim/SKILL.md) 让编码 Agent 按
+GPUStack 版本选镜像，并启动、验证和清理模拟集群。版本和参数都从已发布镜像读取，发版无需修改
+skill；用 `skills/gpustack-workersim/scripts/install.sh` 安装。
+
 ## 许可证
 
 见 [LICENSE](LICENSE)。派生自 GPUStack 的代码保留其[原始许可证](workersim/_vendor/LICENSE-GPUStack.txt)和[署名说明](workersim/_vendor/NOTICE.md)。
