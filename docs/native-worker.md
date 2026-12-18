@@ -1,14 +1,14 @@
 # GPUStack v2.3.1 native Workers · 原生 Worker
 
 Start with the [two-Worker example](../README.md#native-workers-for-scheduling-tests-recommended).
-For a scheduling test, use the local image built from [Dockerfile.native](../Dockerfile.native).
-The build and launcher check the GPUStack release, commit and [selected source
-hashes](../workersim/data/native_worker_sources.json). The published
-`gpustack/workersim:0.1.6` image runs the separate protocol simulator.
+For a scheduling test, use the `gpustack/workersim:0.1.6-native` image, built from
+[Dockerfile.native](../Dockerfile.native). The build and launcher check the GPUStack
+release, commit and [selected source hashes](../workersim/data/native_worker_sources.json).
+`gpustack/workersim:0.1.6` without the `-native` suffix runs the separate protocol simulator.
 
 先按[双 Worker 示例](../README.zh-CN.md#用原生-worker-复测调度推荐)启动。
-复测调度时请用 `Dockerfile.native` 在本地构建镜像。构建和启动时会校验 GPUStack
-版本、提交和关键源码哈希。已发布的 `gpustack/workersim:0.1.6` 仍运行协议模拟器。
+复测调度时请用 `gpustack/workersim:0.1.6-native` 镜像，它由 `Dockerfile.native` 构建。构建和启动时会校验
+GPUStack 版本、提交和关键源码哈希。不带 `-native` 后缀的 `gpustack/workersim:0.1.6` 运行协议模拟器。
 
 ## Network and identity · 网络与身份
 
@@ -96,7 +96,7 @@ renamed profiles and retain the original architectures and drivers.
 使用相近预设改名，架构和驱动沿用预设值。
 
 ```bash
-docker run --rm --network none workersim-native:v2.3.1 \
+docker run --rm --network none gpustack/workersim:0.1.6-native \
   --server-url "$SERVER_URL" --worker-ip-cidr 10.250.0.0/22 --data-dir /data \
   --model-port-start 23000 --model-rps 0 --label simulated=true \
   --group b300-288gb:50x8,prefix=b300,label.pool=b300 \

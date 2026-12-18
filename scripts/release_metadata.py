@@ -25,6 +25,8 @@ def release_metadata(
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9._-]*", image):
         raise ValueError("Set DOCKERHUB_IMAGE to namespace/repository")
     tags = [f"{image}:{version}", f"{image}:{tag[1:]}"]
+    native = f"{image}:{version}-native"
+    native_tags = [native, f"{native}-gpustack{TARGET_VERSION}"]
     if update_latest:
         tags.append(f"{image}:latest")
     return {
@@ -34,6 +36,7 @@ def release_metadata(
         "release_tag": tag,
         "title": f"WorkerSim {version} / GPUStack {TARGET_VERSION}",
         "tags": "\n".join(tags),
+        "native_tags": "\n".join(native_tags),
     }
 
 
