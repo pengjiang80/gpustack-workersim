@@ -18,11 +18,14 @@ and reporting code in a separate process. GPUs, downloads and inference engines 
 simulated. One container runs the whole fleet on a private Linux amd64 Docker host.
 Use an isolated test cluster.
 
-**1. Build the image** from the repository root. The published image runs protocol mode.
+**1. Pull the image.** Native mode has its own tag, `0.1.6-native`.
 
 ```bash
-docker build -f Dockerfile.native -t workersim-native:v2.3.1 .
+docker pull gpustack/workersim:0.1.6-native
 ```
+
+To build it from source instead, run
+`docker build -f Dockerfile.native -t gpustack/workersim:0.1.6-native .` in the repository root.
 
 **2. Daily test: two Workers on a shared IP.** Set `SERVER_URL` to the Server root URL,
 `WORKER_IP` to a private IPv4 address on this host reachable from the Server, and export
@@ -32,7 +35,7 @@ the cluster's `GPUSTACK_REGISTRATION_TOKEN`. The container runs unprivileged as 
 docker run -d --name workersim-native --init --network host --user 10001:10001 \
   --cap-drop ALL --security-opt no-new-privileges --ulimit nofile=65536:65536 \
   -e GPUSTACK_REGISTRATION_TOKEN -v workersim-native-data:/data \
-  workersim-native:v2.3.1 --server-url "$SERVER_URL" --worker-ip "$WORKER_IP" \
+  gpustack/workersim:0.1.6-native --server-url "$SERVER_URL" --worker-ip "$WORKER_IP" \
   --worker-name lab-h100 --workers 2 --profile h100-80gb --gpus-per-worker 8 \
   --data-dir /data --model-port-start 23000
 docker exec workersim-native python -m workersim.native wait --timeout 600
@@ -52,7 +55,7 @@ built-in labels.
 ```bash
 docker run -d --name workersim-native --init --network host --privileged \
   --ulimit nofile=65536:65536 -e GPUSTACK_REGISTRATION_TOKEN -e GPUSTACK_API_KEY \
-  -v workersim-native-data:/data workersim-native:v2.3.1 \
+  -v workersim-native-data:/data gpustack/workersim:0.1.6-native \
   --server-url "$SERVER_URL" --worker-ip-cidr 10.250.0.0/22 --data-dir /data \
   --group b300-288gb:50x8,prefix=b300,label.pool=b300 \
   --group "h20-141gb:50x8,prefix=h200,gpu-name=NVIDIA H200,label.pool=h200" \
@@ -64,8 +67,8 @@ docker exec workersim-native python -m workersim.native wait --timeout 900
 - Each `--group PROFILE:WORKERSxGPUS,KEY=VALUE,...` adds one hardware type.
   `gpu-name`, `gpu-memory-gib`, `compute-capability`, `arch-family`, `driver-version` and
   `runtime-version` adjust the card, and `label.KEY=VALUE` adds a Worker label for
-  `worker_selector`. `docker run --rm workersim-native:v2.3.1 --list-profiles` prints the
-  presets. To preview a fleet without a token, run the same arguments with
+  `worker_selector`. `docker run --rm gpustack/workersim:0.1.6-native --list-profiles` prints
+  the presets. To preview a fleet without a token, run the same arguments with
   `docker run --rm --network none` and append `--dry-run`.
 - Plan about 60 MiB of RAM per Worker (200 Workers used 12.1 GiB).
 - At startup, still as root, the container adds the missing `/32` aliases on a dummy
@@ -81,10 +84,10 @@ docker exec workersim-native python -m workersim.native wait --timeout 900
 **4. Inspect and tear down.**
 
 ```bash
-docker exec workersim-native python -m workersim.native status   # per-Worker details
+docker exec workersim-native python -m workersim.native status           # per-Worker details
 docker rm -fv workersim-native
-docker run --rm --network host --cap-add NET_ADMIN workersim-native:v2.3.1 network-down
-docker volume rm workersim-native-data                             # for a clean start
+docker run --rm --network host --cap-add NET_ADMIN gpustack/workersim:0.1.6-native network-down
+docker volume rm workersim-native-data                                     # for a clean start
 ```
 
 `network-down` removes the per-Worker IPs and is needed only after step 3.
@@ -92,13 +95,14 @@ The [native Worker guide](docs/native-worker.md) covers network isolation, port 
 YAML configuration, capacity planning and supported PD layouts.
 
 **5. CI and examples.** [`scripts/native_smoke.py`](scripts/native_smoke.py) is the
-end-to-end check that CI runs ([native.yml](.github/workflows/native.yml)) on any Linux
-Docker host. It starts a throwaway Server and a mixed fleet, waits for readiness, checks
-GPUs, labels and IPs, schedules a model and calls the gateway, then removes everything.
+end-to-end check that CI runs ([native.yml](.github/workflows/native.yml)). Run it from a
+clone of this repository on any Linux Docker host. It starts a throwaway Server and a
+mixed fleet, waits for readiness, checks GPUs, labels and IPs, schedules a model and
+calls the gateway, then removes everything.
 
 ```bash
-python3 scripts/native_smoke.py --image workersim-native:v2.3.1
-python3 scripts/native_smoke.py --image workersim-native:v2.3.1 --worker-ip-cidr 10.250.0.0/24
+python3 scripts/native_smoke.py --image gpustack/workersim:0.1.6-native
+python3 scripts/native_smoke.py --image gpustack/workersim:0.1.6-native --worker-ip-cidr 10.250.0.0/24
 ```
 
 [`examples/pd-scheduling`](examples/pd-scheduling/) times a 5-prefill / 3-decode PD

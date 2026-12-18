@@ -33,5 +33,11 @@ jobs:
         run: |
           docker pull gpustack/gpustack:v2.3.1
           docker build -f Dockerfile.native -t workersim-native:ci .
+      - name: Check --version and --dry-run as the publish workflow does
+        run: |
+          docker run --rm workersim-native:ci --version
+          docker run --rm --network none workersim-native:ci \
+            --server-url http://127.0.0.1 --worker-ip-cidr 10.250.0.0/24 \
+            --group b300-288gb:2x8,label.pool=b300 --dry-run
       - name: Run mixed GPU fleet, schedule a model, query the gateway
         run: python scripts/native_smoke.py --image workersim-native:ci ${{ matrix.args }}

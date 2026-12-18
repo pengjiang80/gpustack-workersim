@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -99,6 +99,33 @@ jobs:
           docker run --rm -e GPUSTACK_TOKEN=check "$IMAGE@$DIGEST" \
             --server-url http://127.0.0.1 --worker-ip 127.0.0.1 \
             --workers 3 --profile b300-288gb --dry-run
+      - name: Build and push native image
+        id: native
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.native
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.release.outputs.native_tags }}
+          labels: |
+            org.opencontainers.image.title=GPUStack WorkerSim native Workers
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            io.gpustack.target-version=${{ steps.release.outputs.target_version }}
+            io.gpustack.target-commit=${{ steps.release.outputs.target_commit }}
+      - name: Verify published native image
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'gpustack/workersim' }}
+          DIGEST: ${{ steps.native.outputs.digest }}
+        run: |
+          # The GPUStack base layers are large; drop the builder's copy before pulling.
+          docker buildx prune --all --force > /dev/null
+          docker run --rm "$IMAGE@$DIGEST" --version
+          docker run --rm --network none "$IMAGE@$DIGEST" \
+            --server-url http://127.0.0.1 --worker-ip-cidr 10.250.0.0/24 \
+            --group b300-288gb:2x8,label.pool=b300 --dry-run
       - name: Publish compatibility release
         if: github.event_name == 'push'
         env:

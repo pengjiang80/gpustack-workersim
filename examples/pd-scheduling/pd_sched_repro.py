@@ -2,8 +2,8 @@
 """Reproduce slow PD group scheduling on GPUStack v2.3.1 with 200 native simulated Workers.
 
 Runs on one Linux Docker host (16 vCPU / 64 GB is enough) and needs only the Python
-standard library, the Docker CLI and the images gpustack/gpustack:v2.3.1 and
-workersim-native (built from gpustack-workersim's Dockerfile.native).
+standard library and the Docker CLI. It pulls gpustack/gpustack:v2.3.1 and
+gpustack/workersim:0.1.6-native unless they are already present.
 
   up              Server + 200 x 8-GPU native Workers (6 GPU types, one IP per Worker)
   base            6 background models: 100 TP8 replicas on 800 of the 1,600 GPUs
@@ -211,10 +211,9 @@ def container_usage():
 def cmd_up(args, out):
     if docker("ps", "-aq", "-f", f"name=^({SERVER}|{FLEET})$"):
         raise SystemExit(f"{SERVER} or {FLEET} already exists; run 'down' first")
-    if not docker("images", "-q", SERVER_IMAGE):
-        docker("pull", SERVER_IMAGE, capture=False)
-    if not docker("images", "-q", args.fleet_image):
-        raise SystemExit(f"Build {args.fleet_image} first (gpustack-workersim/Dockerfile.native)")
+    for image in (SERVER_IMAGE, args.fleet_image):
+        if not docker("images", "-q", image):
+            docker("pull", image, capture=False)
     plan = groups(args.scale)
     version = start_server(args.patch)
     admin = admin_api()
@@ -611,7 +610,7 @@ def main():
     parser.add_argument("--out", default="results", help="results folder (no credentials)")
     sub = parser.add_subparsers(dest="command", required=True)
     up = sub.add_parser("up")
-    up.add_argument("--fleet-image", default="workersim-native:v2.3.1")
+    up.add_argument("--fleet-image", default="gpustack/workersim:0.1.6-native")
     up.add_argument("--scale", type=float, default=1.0, help="Worker count multiplier")
     up.add_argument("--patch", default="", help="pdrepro_patch modes, e.g. probe")
     up.add_argument("--timeout", type=int, default=1800)

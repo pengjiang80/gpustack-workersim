@@ -13,7 +13,6 @@ and the Docker CLI.
 ## Run
 
 ```bash
-docker build -f Dockerfile.native -t workersim-native:v2.3.1 .   # repository root
 cd examples/pd-scheduling
 python3 pd_sched_repro.py --out results up      # Server + 200 x 8-GPU Workers, one IP each (~70 s)
 python3 pd_sched_repro.py --out results base    # 6 background models, 100 TP8 replicas (~6 min)
@@ -25,6 +24,9 @@ python3 pd_sched_repro.py --out results down    # containers, volumes, Worker IP
 `--worker-ip-cidr 10.250.0.0/22`. The fleet has 50 B300, 50 H200, 20 L40, 20 H100,
 10 RTX PRO 6000 and 50 B200 Workers, labelled `pool=<type>`. `up --scale 0.1` starts
 20 Workers for a quick check.
+It pulls `gpustack/gpustack:v2.3.1` and `gpustack/workersim:0.1.6-native` if they are
+missing. `up --fleet-image IMAGE` uses another build, such as one made from
+`Dockerfile.native`.
 
 `pd NAME` sends one 5-prefill / 3-decode / 1-router vLLM model
 (`deepseek-ai/DeepSeek-V4.1-Flash-1017`, TP8, spread, no Worker selector) and writes

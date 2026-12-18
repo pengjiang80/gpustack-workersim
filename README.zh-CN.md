@@ -16,11 +16,13 @@ WorkerSim 向未修改的 GPUStack Server 注册虚拟 Worker。Server 负责实
 每个 Worker 独立运行一个进程，沿用该版本的注册、心跳、事件订阅和上报代码。GPU、模型下载和推理引擎
 均为模拟。一个容器即可在装有 Docker 的 Linux amd64 内网主机上运行整组 Worker。请使用独立的测试集群。
 
-**1. 构建镜像**（在仓库根目录执行）。已发布的镜像运行协议模式。
+**1. 拉取镜像。** 原生模式使用单独的标签 `0.1.6-native`。
 
 ```bash
-docker build -f Dockerfile.native -t workersim-native:v2.3.1 .
+docker pull gpustack/workersim:0.1.6-native
 ```
+
+如需从源码构建，在仓库根目录执行 `docker build -f Dockerfile.native -t gpustack/workersim:0.1.6-native .`。
 
 **2. 日常测试：两个 Worker 共享一个 IP。** 将 `SERVER_URL` 设为 Server 根地址，`WORKER_IP`
 设为本机上 Server 可访问的内网 IPv4 地址，并把该集群的注册令牌导出为环境变量
@@ -30,7 +32,7 @@ docker build -f Dockerfile.native -t workersim-native:v2.3.1 .
 docker run -d --name workersim-native --init --network host --user 10001:10001 \
   --cap-drop ALL --security-opt no-new-privileges --ulimit nofile=65536:65536 \
   -e GPUSTACK_REGISTRATION_TOKEN -v workersim-native-data:/data \
-  workersim-native:v2.3.1 --server-url "$SERVER_URL" --worker-ip "$WORKER_IP" \
+  gpustack/workersim:0.1.6-native --server-url "$SERVER_URL" --worker-ip "$WORKER_IP" \
   --worker-name lab-h100 --workers 2 --profile h100-80gb --gpus-per-worker 8 \
   --data-dir /data --model-port-start 23000
 docker exec workersim-native python -m workersim.native wait --timeout 600
@@ -47,7 +49,7 @@ docker exec workersim-native python -m workersim.native wait --timeout 600
 ```bash
 docker run -d --name workersim-native --init --network host --privileged \
   --ulimit nofile=65536:65536 -e GPUSTACK_REGISTRATION_TOKEN -e GPUSTACK_API_KEY \
-  -v workersim-native-data:/data workersim-native:v2.3.1 \
+  -v workersim-native-data:/data gpustack/workersim:0.1.6-native \
   --server-url "$SERVER_URL" --worker-ip-cidr 10.250.0.0/22 --data-dir /data \
   --group b300-288gb:50x8,prefix=b300,label.pool=b300 \
   --group "h20-141gb:50x8,prefix=h200,gpu-name=NVIDIA H200,label.pool=h200" \
@@ -59,7 +61,7 @@ docker exec workersim-native python -m workersim.native wait --timeout 900
 - 每个 `--group 预设:台数x卡数,键=值,...` 对应一种硬件。`gpu-name`、`gpu-memory-gib`、
   `compute-capability`、`arch-family`、`driver-version` 和 `runtime-version` 用于调整卡的属性，
   `label.键=值` 添加 Worker 标签，可用于 `worker_selector`。
-  `docker run --rm workersim-native:v2.3.1 --list-profiles` 列出全部预设。如需在没有令牌时预览，
+  `docker run --rm gpustack/workersim:0.1.6-native --list-profiles` 列出全部预设。如需在没有令牌时预览，
   用 `docker run --rm --network none` 运行相同参数并加上 `--dry-run`。
 - 每个 Worker 约占 60 MiB 内存（200 个 Worker 实测 12.1 GiB）。
 - 容器启动时先以 root 在 WorkerSim 专用的 dummy 网卡 `workersim0` 上补齐缺少的 `/32` 地址，
@@ -73,22 +75,22 @@ docker exec workersim-native python -m workersim.native wait --timeout 900
 **4. 查看状态与清理。**
 
 ```bash
-docker exec workersim-native python -m workersim.native status   # 各 Worker 明细
+docker exec workersim-native python -m workersim.native status           # 各 Worker 明细
 docker rm -fv workersim-native
-docker run --rm --network host --cap-add NET_ADMIN workersim-native:v2.3.1 network-down
-docker volume rm workersim-native-data                             # 需要全新环境时
+docker run --rm --network host --cap-add NET_ADMIN gpustack/workersim:0.1.6-native network-down
+docker volume rm workersim-native-data                                     # 需要全新环境时
 ```
 
 `network-down` 删除各 Worker 的 IP，仅在第 3 步之后需要。网络隔离、端口范围、YAML 配置、
 资源规划和 PD 支持范围见[原生 Worker 指南](docs/native-worker.md)。
 
 **5. CI 与示例。** [`scripts/native_smoke.py`](scripts/native_smoke.py) 即 CI
-（[native.yml](.github/workflows/native.yml)）运行的端到端检查，可在任意装有 Docker 的 Linux 主机上运行。
+（[native.yml](.github/workflows/native.yml)）运行的端到端检查。在任意装有 Docker 的 Linux 主机上克隆本仓库即可运行。
 它会启动临时 Server 和混合集群，等待就绪，检查卡、标签和 IP，然后部署模型、调用网关，最后全部清理。
 
 ```bash
-python3 scripts/native_smoke.py --image workersim-native:v2.3.1
-python3 scripts/native_smoke.py --image workersim-native:v2.3.1 --worker-ip-cidr 10.250.0.0/24
+python3 scripts/native_smoke.py --image gpustack/workersim:0.1.6-native
+python3 scripts/native_smoke.py --image gpustack/workersim:0.1.6-native --worker-ip-cidr 10.250.0.0/24
 ```
 
 [`examples/pd-scheduling`](examples/pd-scheduling/) 在一台主机上完成 200 个 Worker、带背景负载的
