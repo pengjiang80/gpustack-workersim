@@ -75,10 +75,61 @@ def test_environment_variables_and_mixed_groups():
     (["--group", "workers=1,colour=red"], "Invalid --group"),
     (["--workers", "1001"], "1..1000"),
     (["--label", "novalue"], "Invalid --label"),
+    (["--group", "ascend-910b4-64gb:1,compute-capability=8.0"], "requires an NVIDIA"),
+    (["--group", "h100-80gb:1,compute-capability=sm90"], "look like"),
+    (["--group", "h100-80gb:1,arch-family= "], "nonempty"),
+    (["--group", "B300:2x8"], "Invalid --group"),
 ])
 def test_invalid_quickstart_arguments(argv, match):
     with pytest.raises(ValueError, match=match):
         config_for(NATIVE + argv)
+
+
+def test_group_shorthand_custom_gpu_and_labels():
+    config, _ = config_for(NATIVE + [
+        "--worker-name", "lab", "--label", "env=ci",
+        "--group", "b300-288gb:3x4,label.pool=b300,label.env=perf",
+        "--group", "a100-40gb:2,gpu-name=NVIDIA GeForce RTX 3090,gpu-memory-gib=24,"
+                   "compute-capability=8.6,arch-family=Ampere,driver-version=535.0",
+        "--group", "ascend-910b4-64gb",
+    ])
+    b300, rtx, npu = config.worker_groups
+    assert (b300.count, b300.gpu_count, b300.labels) == (3, 4, {"env": "perf", "pool": "b300"})
+    assert (rtx.count, rtx.gpu_count, rtx.labels) == (2, 8, {"env": "ci"})
+    assert (npu.count, npu.gpu_count) == (1, 8)
+    gpu = rtx.resolved_gpu_profile()
+    assert (gpu["name"], gpu["memory_gib"], gpu["compute_capability"]) == (
+        "NVIDIA GeForce RTX 3090", 24, "8.6"
+    )
+    assert (gpu["driver_version"], gpu["vendor"]) == ("535.0", "NVIDIA")
+    assert [w.name for w in config.workers()][:4] == ["lab-g1-001", "lab-g1-002", "lab-g1-003",
+                                                     "lab-g2-001"]
+    summary = describe(config)
+    assert summary["devices"] == 3 * 4 + 2 * 8 + 1 * 8
+    assert summary["groups"][1]["compute_capability"] == "8.6"
+    assert summary["groups"][0]["labels"] == {"env": "perf", "pool": "b300"}
+    environ = {"WORKERSIM_GROUPS": "h100-80gb:2x8;rtx4090-24gb:1x2,prefix=edge"}
+    config, _ = config_for(NATIVE, environ)
+    assert [(g.gpu_profile, g.count, g.gpu_count) for g in config.worker_groups] == [
+        ("h100-80gb", 2, 8), ("rtx4090-24gb", 1, 2)
+    ]
+
+
+def test_per_worker_ip_layout_from_cli_and_environment():
+    argv = NATIVE + ["--workers", "300", "--worker-ip-cidr", "10.250.0.0/22"]
+    config, _ = config_for(argv)
+    assert config.network.ip_for_slot(299) == "10.250.1.44"
+    native = describe(config, native=True)
+    assert native["worker_ips"] == "10.250.0.1-10.250.1.44 on workersim0"
+    assert native["ports"]["worker_api"] == "20100" and native["ports"]["metrics"] == "21100"
+    assert native["ports"]["inference"] == "40000-40019"
+    # Protocol Workers listen on 0.0.0.0, so their API ports stay per slot.
+    assert describe(config)["ports"]["worker_api"] == "20100-20399"
+    config, _ = config_for(NATIVE, {"WORKERSIM_WORKER_IP_CIDR": "10.250.0.0/24"})
+    assert config.network.worker_ip_cidr == "10.250.0.0/24"
+    assert describe(config, native=True)["worker_ips"].startswith("10.250.0.1-")
+    with pytest.raises(ValueError, match="insufficient"):
+        config_for(NATIVE + ["--workers", "300", "--worker-ip-cidr", "10.250.0.0/24"])
 
 
 def test_port_reservation_merges_and_widens_source_range(tmp_path):
@@ -106,8 +157,10 @@ async def test_native_command_registers_fleet(config, control_plane, monkeypatch
         "--data-dir", str(tmp_path), "--worker-port", str(config.network.api_port_base),
     ], {})
     quick = build_config(args, {"GPUSTACK_TOKEN": "registration-secret"})
-    quick.network.api_port_base = 32700
-    quick.network.metrics_port_base = 32800
+    # Below Linux's ephemeral range (32768+): these bind 0.0.0.0, so an outbound socket
+    # on the same port number would make the test flaky.
+    quick.network.api_port_base = 31700
+    quick.network.metrics_port_base = 31800
     quick.network.control_port = config.network.control_port
     quick.network.instance_port_start, quick.network.instance_port_end = 31000, 31019
     quick.validate()

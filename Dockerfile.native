@@ -9,7 +9,9 @@ RUN mkdir -p /data /models/workersim-llama /home/workersim /var/lib/gpustack/wor
     && chown 10001:10001 /data /home/workersim /var/lib/gpustack/workersim \
     && python -c 'import json; from workersim.http_server import MODEL_CONFIG; print(json.dumps(MODEL_CONFIG))' > /models/workersim-llama/config.json \
     && python -c 'from workersim.native import verify_release; verify_release()'
-USER 10001:10001
+# Starts as root only for optional host setup (Worker IP aliases with --worker-ip-cidr,
+# port reservation with --privileged), then drops to UID 10001 before any Worker starts.
+# With --cap-drop ALL, add --user 10001:10001 to skip host setup.
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["python", "-m", "workersim.native"]
 CMD ["--config", "/config/fleet.yaml", "run"]

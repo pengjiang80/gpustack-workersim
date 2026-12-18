@@ -5,12 +5,99 @@
 
 **在一台 CPU 机器上，为真实 GPUStack 集群添加成百上千个模拟 GPU Worker。**
 
-WorkerSim 向未修改的 GPUStack Server 注册虚拟 Worker。它们在 UI 中显示 GPU/NPU，接收真实
-调度、"运行"模型并上报指标，与真实 Worker 一致，无需 GPU 即可测试调度、部署和 Server 性能。
+WorkerSim 向未修改的 GPUStack Server 注册虚拟 Worker。Server 负责实际调度，WorkerSim
+模拟硬件、模型下载和推理。
 
 [English](README.md) · [Releases](https://github.com/pengjiang80/gpustack-workersim/releases)
 
+## 用原生 Worker 复测调度（推荐）
+
+复现 GPUStack **v2.3.1** 的调度延迟或测试预填充与解码分离（PD）时，建议使用原生模式。
+每个 Worker 独立运行一个进程，沿用该版本的注册、心跳、事件订阅和上报代码。GPU、模型下载和推理引擎
+均为模拟。一个容器即可在装有 Docker 的 Linux amd64 内网主机上运行整组 Worker。请使用独立的测试集群。
+
+**1. 构建镜像**（在仓库根目录执行）。已发布的镜像运行协议模式。
+
+```bash
+docker build -f Dockerfile.native -t workersim-native:v2.3.1 .
+```
+
+**2. 日常测试：两个 Worker 共享一个 IP。** 将 `SERVER_URL` 设为 Server 根地址，`WORKER_IP`
+设为本机上 Server 可访问的内网 IPv4 地址，并把该集群的注册令牌导出为环境变量
+`GPUSTACK_REGISTRATION_TOKEN`。容器以非特权 UID 10001 运行。
+
+```bash
+docker run -d --name workersim-native --init --network host --user 10001:10001 \
+  --cap-drop ALL --security-opt no-new-privileges --ulimit nofile=65536:65536 \
+  -e GPUSTACK_REGISTRATION_TOKEN -v workersim-native-data:/data \
+  workersim-native:v2.3.1 --server-url "$SERVER_URL" --worker-ip "$WORKER_IP" \
+  --worker-name lab-h100 --workers 2 --profile h100-80gb --gpus-per-worker 8 \
+  --data-dir /data --model-port-start 23000
+docker exec workersim-native python -m workersim.native wait --timeout 600
+```
+
+所有 Worker 注册完成且订阅全部连通后，`wait` 返回 0。设置管理员 API Key `GPUSTACK_API_KEY` 后，
+`wait` 还要求 Server 上每个 Worker 均为 **Ready**。
+
+**3. 调度压测：混合卡型，每个 Worker 一个 IP。** 分布在不同主机上的真实 Worker 使用相同端口。
+`--worker-ip-cidr` 从内网网段为每个 Worker 分配独立地址（最多 1000 个 Worker），因此各 Worker
+上报的端口也相同，例如 `10.250.0.1:20100` 和 `10.250.0.2:20100`。还需导出管理员 API Key
+`GPUSTACK_API_KEY`：真实 Worker 只注册内置标签，分组标签由容器通过 Server API 设置。
+
+```bash
+docker run -d --name workersim-native --init --network host --privileged \
+  --ulimit nofile=65536:65536 -e GPUSTACK_REGISTRATION_TOKEN -e GPUSTACK_API_KEY \
+  -v workersim-native-data:/data workersim-native:v2.3.1 \
+  --server-url "$SERVER_URL" --worker-ip-cidr 10.250.0.0/22 --data-dir /data \
+  --group b300-288gb:50x8,prefix=b300,label.pool=b300 \
+  --group "h20-141gb:50x8,prefix=h200,gpu-name=NVIDIA H200,label.pool=h200" \
+  --group b200-180gb:50x8,prefix=b200,label.pool=b200 \
+  --group "rtx4090-24gb:4x2,prefix=rtx5090,gpu-name=NVIDIA GeForce RTX 5090,gpu-memory-gib=32,compute-capability=12.0,arch-family=Blackwell,label.pool=rtx5090"
+docker exec workersim-native python -m workersim.native wait --timeout 900
+```
+
+- 每个 `--group 预设:台数x卡数,键=值,...` 对应一种硬件。`gpu-name`、`gpu-memory-gib`、
+  `compute-capability`、`arch-family`、`driver-version` 和 `runtime-version` 用于调整卡的属性，
+  `label.键=值` 添加 Worker 标签，可用于 `worker_selector`。
+  `docker run --rm workersim-native:v2.3.1 --list-profiles` 列出全部预设。如需在没有令牌时预览，
+  用 `docker run --rm --network none` 运行相同参数并加上 `--dry-run`。
+- 每个 Worker 约占 60 MiB 内存（200 个 Worker 实测 12.1 GiB）。
+- 容器启动时先以 root 在 WorkerSim 专用的 dummy 网卡 `workersim0` 上补齐缺少的 `/32` 地址，
+  并预留监听端口，然后切换到 UID 10001，再启动各 Worker。用 `--cap-add NET_ADMIN` 代替
+  `--privileged` 时可以添加地址，但无法预留端口。
+- 同机的 Server（包括桥接网络中的容器）可直接访问这些地址。其他主机上的 Server 需添加路由：
+  `ip route add 10.250.0.0/22 via <WorkerSim 主机 IP>`。云网络可能还需配置 VPC 路由或关闭
+  源/目的地址检查。
+- 地址在主机重启后失效，容器启动时会重新添加。
+
+**4. 查看状态与清理。**
+
+```bash
+docker exec workersim-native python -m workersim.native status   # 各 Worker 明细
+docker rm -fv workersim-native
+docker run --rm --network host --cap-add NET_ADMIN workersim-native:v2.3.1 network-down
+docker volume rm workersim-native-data                             # 需要全新环境时
+```
+
+`network-down` 删除各 Worker 的 IP，仅在第 3 步之后需要。网络隔离、端口范围、YAML 配置、
+资源规划和 PD 支持范围见[原生 Worker 指南](docs/native-worker.md)。
+
+**5. CI 与示例。** [`scripts/native_smoke.py`](scripts/native_smoke.py) 即 CI
+（[native.yml](.github/workflows/native.yml)）运行的端到端检查，可在任意装有 Docker 的 Linux 主机上运行。
+它会启动临时 Server 和混合集群，等待就绪，检查卡、标签和 IP，然后部署模型、调用网关，最后全部清理。
+
+```bash
+python3 scripts/native_smoke.py --image workersim-native:v2.3.1
+python3 scripts/native_smoke.py --image workersim-native:v2.3.1 --worker-ip-cidr 10.250.0.0/24
+```
+
+[`examples/pd-scheduling`](examples/pd-scheduling/) 在一台主机上完成 200 个 Worker、带背景负载的
+5 预填充 / 3 解码 PD 部署计时。
+
 ## 快速开始
+
+下文介绍 **协议模式**（`gpustack/workersim:0.1.6`）。它在一个进程中模拟 Worker 通信，
+兼容原有的 CLI、Compose 配置以及 `/scale`、`/fault` 控制接口。
 
 需要 GPUStack **2.3.1** Server，以及一台装有 Docker 的 Linux amd64 主机。
 
@@ -30,7 +117,7 @@ sudo docker run -d --name gpustack-worker \
 
 **2.** 修改三处：
 
-- 镜像换成 `gpustack/workersim:0.1.5`；
+- 镜像换成 `gpustack/workersim:0.1.6`；
 - 删除 `--runtime nvidia`（如有 `--device /dev/infiniband` 也删除）；
 - 在末尾加上 Worker 数量和硬件。
 
@@ -39,7 +126,7 @@ sudo docker run -d --name workersim \
   -e "GPUSTACK_TOKEN=<集群Token>" \
   --restart=unless-stopped --privileged --network=host \
   --volume gpustack-data:/var/lib/gpustack \
-  gpustack/workersim:0.1.5 \
+  gpustack/workersim:0.1.6 \
   --server-url http://<server> --worker-ip <主机IP> \
   --workers 20 --profile h100-80gb
 ```
@@ -89,17 +176,20 @@ curl -s http://127.0.0.1:20099/status       # Fleet 状态
 比较的属性；调度上完全等价的卡不重复提供，可用 `--gpu-name` 改名（例如把 H200 显示为
 H20 141 GiB）。`ascend-a3-64gb` 为一卡双芯，与 `npu-smi` 一样上报为 8 张卡共 16 个设备。
 
-**混合集群：** 用多个 `--group` 代替 `--workers`/`--profile`：
+**混合集群：** 用多个 `--group` 代替 `--workers`/`--profile`。分组可以 `预设[:台数[x卡数]]` 开头，
+未指定台数时默认为 1。
 
 ```bash
-  --group workers=10,profile=b300-288gb,gpus=4 \
+  --group b300-288gb:10x4,label.pool=b300 \
   --group workers=3,profile=ascend-910b4-64gb
 ```
 
 分组键：`workers`、`profile`、`gpus`、`prefix`、`gpu-name`、`gpu-memory-gib`、
-`cpu-cores`、`memory-gib`、`disk-gib`、`nvlink-domain-workers`。
+`compute-capability`、`arch-family`、`driver-version`、`runtime-version`、`cpu-cores`、
+`memory-gib`、`disk-gib`、`nvlink-domain-workers`、`kv-transfer-ifname` 以及 `label.键=值`。
+分组标签与全局 `--label` 同名时，以分组标签为准。
 
-**环境变量：** 每个参数也可写成 `-e WORKERSIM_<参数>`，例如
+**环境变量：** Worker 数量和硬件参数也可写成 `-e WORKERSIM_<参数>`，例如
 `-e WORKERSIM_WORKERS=20 -e WORKERSIM_PROFILE=b300-288gb`。分组：
 `-e WORKERSIM_GROUPS="workers=10,profile=b300-288gb;workers=3,profile=ascend-910b4-64gb"`。
 
@@ -112,7 +202,7 @@ H20 141 GiB）。`ascend-a3-64gb` 为一卡双芯，与 `npu-smi` 一样上报�
 - **模型文件：** 下载进度和 Ready 状态，不实际下载。
 - **接口：** 聊天（含流式）、embedding、rerank、转写和语音通过 GPUStack 网关返回固定的模拟结果。
 - **指标：** GPUStack 原生格式的 Worker 与模型指标，可接入 Prometheus/Grafana。
-- **Server 压力：** 请求、watch 和周期与真实 2.3.1 Worker 一致。
+- **Server 压力：** 模拟 2.3.1 Worker 的请求、watch 和上报周期。
 
 不进行任何计算：没有推理、GPU kernel 或权重下载。吞吐、延迟和使用率均为模拟值，不是性能测试结果。
 
@@ -188,10 +278,12 @@ docker compose up -d --no-build
 | `reserved_ram_gib`、`reserved_vram_gib` | 每个 Worker / 每张卡的系统预留（默认 2 和 1 GiB）。 |
 
 网络字段：`network.npu_roce_cidr`（默认 `10.200.0.0/16`）为每张 Ascend NPU 分配 RoCE 地址，
-MindIE 多节点放置需要；设为 `null` 关闭。`network.worker_ip_cidr` 为每个 Worker 分配独立 IP
-（需先在主机上配置地址，参见 [`configure_virtual_network.py`](scripts/configure_virtual_network.py)）。
+MindIE 多节点放置需要；设为 `null` 关闭。`network.worker_ip_cidr`（`--worker-ip-cidr`）为每个 Worker 分配独立 IP。以 root 身份启动且具备
+`CAP_NET_ADMIN` 时，WorkerSim 会自动补齐地址；否则请先用
+[`configure_virtual_network.py`](scripts/configure_virtual_network.py) 在主机上配置一次。
 
-改名或修改显存的卡仍保留预设的厂商、架构和驱动版本。
+改名或修改显存的卡仍保留预设的厂商。NVIDIA 卡可用 `gpu_compute_capability` 和 `gpu_arch_family`
+覆盖架构，各厂商均可用 `gpu_driver_version` 和 `gpu_runtime_version` 覆盖驱动和运行时版本。
 
 ### 端口与大规模部署
 
@@ -202,6 +294,8 @@ MindIE 多节点放置需要；设为 `null` 关闭。`network.worker_ip_cidr` �
 | 模型端口 | 每个 Worker 20 个，从 `40000` 起（1000 个 Worker：40000–59999） |
 | Fleet 控制 | `127.0.0.1:20099` |
 
+设置 `network.worker_ip_cidr` 后，模型端口不再按 Worker 序号偏移。原生 Worker 的 API 和指标端口
+也相同，各自绑定自己的 IP。
 模型端口只在模型运行时打开。复杂的 PD/分布式布局可能需要每个 Worker 多于 20 个端口，
 可在 YAML 中调大 `network.instance_port_end`。
 
@@ -223,6 +317,8 @@ Server 版本不一致时与真实 Worker 一样只记录警告。
 |---|---|
 | 1000 Worker 协议测试；真实 Server 500/1000 限制 | [规模验证](docs/scale-1000-validation.md) |
 | 原版 GPUStack 上 100 Worker / 800 张 B300 | [集成验证](docs/workersim-040-validation.md) |
+| 原生 Worker：独立 IP、`--group`、CI 冒烟；200 Worker / 1,600 卡 | [原生验证](docs/native-validation-2026-12-17.md) |
+| 原生 Worker：200 Worker 下 PD 5P3D 调度耗时，原版与实验修复对比 | [PD 调度示例](examples/pd-scheduling/) |
 | GLM-5.3 PD 5P3D，10–100 Worker | [PD 实验](docs/glm53-pd-benchmark-2026-11-17.md) |
 | 企业版：50 个 B300 Worker，116 个运行副本 | [部署验收](docs/demo2-deployment-2026-11-17.md) |
 | Ascend：3 个 Worker，24 张 910B4 | [910B4 验收](docs/demo2-910b4-2026-11-17.md) |

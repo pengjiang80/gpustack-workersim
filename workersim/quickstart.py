@@ -74,6 +74,10 @@ PORT_OPTIONS = (
      "Fleet control port on 127.0.0.1 (default 20099, or --worker-port minus 1)"),
     ("--model-port-start", "model_port_start", int,
      "First model endpoint port; 20 per Worker (default 40000)"),
+    ("--worker-ip-cidr", "worker_ip_cidr", str,
+     "Give each Worker its own IP from this private subnet, e.g. 10.250.0.0/22. "
+     "Missing aliases are added on a dummy interface when started as root with "
+     "--privileged or --cap-add NET_ADMIN"),
 )
 GROUP_KEYS = {
     "workers": ("count", int), "profile": ("gpu_profile", str), "gpus": ("gpu_count", int),
@@ -81,7 +85,16 @@ GROUP_KEYS = {
     "gpu-memory-gib": ("gpu_memory_gib", float), "cpu-cores": ("cpu_cores", int),
     "memory-gib": ("memory_gib", int), "disk-gib": ("disk_gib", int),
     "nvlink-domain-workers": ("nvlink_domain_workers", int),
+    "compute-capability": ("gpu_compute_capability", str),
+    "arch-family": ("gpu_arch_family", str),
+    "driver-version": ("gpu_driver_version", str),
+    "runtime-version": ("gpu_runtime_version", str),
+    "kv-transfer-ifname": ("kv_transfer_ifname", str),
 }
+# Leading --group item: PROFILE[:WORKERS[xGPUS]], e.g. b300-288gb:50x8.
+GROUP_SHORTHAND = re.compile(
+    r"(?P<profile>[a-z0-9][a-z0-9-]*)(?::(?P<workers>\d+)(?:x(?P<gpus>\d+))?)?"
+)
 
 
 def is_native_invocation(argv) -> bool:
@@ -105,8 +118,10 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(option, dest=dest, type=kind, help=argparse.SUPPRESS)
     for option, dest, kind, help_text in PORT_OPTIONS:
         p.add_argument(option, dest=dest, type=kind, help=help_text)
-    p.add_argument("--group", action="append", default=[], metavar="KEY=VALUE,...",
-                   help="Add a Worker group, e.g. workers=10,profile=b300-288gb,gpus=4")
+    p.add_argument("--group", action="append", default=[], metavar="SPEC",
+                   help="Add a Worker group: [PROFILE[:WORKERS[xGPUS]],]KEY=VALUE,... e.g. "
+                        "b300-288gb:50x8,label.pool=b300 or workers=10,profile=h100-80gb,gpus=4 "
+                        "(repeatable)")
     p.add_argument("--label", action="append", default=[], metavar="KEY=VALUE",
                    help="Worker label (repeatable)")
     p.add_argument("--config", "-c", help="Base YAML configuration; flags override it")
@@ -164,6 +179,8 @@ def detect_ip(server_url: str) -> str:
 
 
 def make_group(base: dict, prefix: str, labels: dict, overrides: dict) -> WorkerGroup:
+    overrides = dict(overrides)
+    labels = {**labels, **overrides.pop("labels", {})}
     profile = overrides.get("gpu_profile") or base["gpu_profile"]
     if profile not in HOST_PRESETS:
         choices = ", ".join(HOST_PRESETS)
@@ -179,15 +196,28 @@ def make_group(base: dict, prefix: str, labels: dict, overrides: dict) -> Worker
 
 
 def parse_group(spec: str) -> dict:
-    result = {}
-    for item in filter(None, (x.strip() for x in spec.split(","))):
+    result, labels = {}, {}
+    for position, item in enumerate(filter(None, (x.strip() for x in spec.split(",")))):
         key, sep, value = item.partition("=")
+        if not sep and position == 0 and (match := GROUP_SHORTHAND.fullmatch(item)):
+            result["gpu_profile"] = match["profile"]
+            if match["workers"]:
+                result["count"] = int(match["workers"])
+            if match["gpus"]:
+                result["gpu_count"] = int(match["gpus"])
+            continue
+        if sep and key.startswith("label.") and len(key) > 6:
+            labels[key[6:]] = value
+            continue
         if not sep or key not in GROUP_KEYS:
             raise ValueError(
-                f"Invalid --group item {item!r}; keys: {', '.join(sorted(GROUP_KEYS))}"
+                f"Invalid --group item {item!r}; start with PROFILE[:WORKERS[xGPUS]] or use "
+                f"label.KEY=VALUE and keys: {', '.join(sorted(GROUP_KEYS))}"
             )
         field, kind = GROUP_KEYS[key]
         result[field] = kind(value)
+    if labels:
+        result["labels"] = labels
     return result
 
 
@@ -222,6 +252,8 @@ def build_config(args, environ=None) -> Config:
         n.instance_port_end = args.model_port_start + width
     if args.worker_metrics_port:
         n.metrics_port_base = args.worker_metrics_port
+    if args.worker_ip_cidr:
+        n.worker_ip_cidr = args.worker_ip_cidr
     labels = {}
     for item in args.label:
         key, sep, value = item.partition("=")
@@ -242,6 +274,7 @@ def build_config(args, environ=None) -> Config:
         for index, spec in enumerate(args.group, 1):
             overrides = parse_group(spec)
             overrides.setdefault("name_prefix", f"{prefix}-g{index}")
+            overrides.setdefault("count", 1)
             groups.append(make_group(base, prefix, labels, overrides))
         config.worker_groups = groups
     elif not args.config or args.workers or args.profile:
@@ -257,30 +290,44 @@ def build_config(args, environ=None) -> Config:
     return config
 
 
-def describe(config: Config) -> dict:
+def describe(config: Config, native: bool = False) -> dict:
     n = config.network
     total = len(config.workers())
     low, _ = n.instance_ports_for_slot(0)
     _, high = n.instance_ports_for_slot(total - 1)
+    # Native Workers bind their own address, so with per-Worker IPs they share ports.
+    uniform = native and bool(n.worker_ip_cidr)
+
+    def span(base):
+        return str(base) if uniform else f"{base}-{base + total - 1}"
+
+    groups = []
+    for g in config.worker_groups:
+        gpu = g.resolved_gpu_profile()
+        row = {
+            "prefix": g.name_prefix, "workers": g.count, "profile": g.gpu_profile,
+            "device": gpu["name"], "gpus": g.gpu_count, "gpu_memory_gib": gpu["memory_gib"],
+            "cpu_cores": g.cpu_cores, "memory_gib": g.memory_gib, "disk_gib": g.disk_gib,
+        }
+        row.update({k: gpu[k] for k in ("compute_capability", "arch_family") if k in gpu})
+        if g.labels:
+            row["labels"] = dict(g.labels)
+        groups.append(row)
     return {
         "server_url": config.server.url,
         "token_env": config.server.registration_token_env,
         "worker_ip": n.worker_ip, "advertise_address": n.advertise_address,
+        "worker_ips": (
+            f"{n.ip_for_slot(0)}-{n.ip_for_slot(total - 1)} on {n.worker_ip_interface}"
+            if n.worker_ip_cidr else f"{n.worker_ip} (shared)"
+        ),
         "data_dir": config.simulation.data_dir,
         "workers": total,
         "devices": sum(w.group.gpu_count for w in config.workers()),
-        "groups": [
-            {
-                "prefix": g.name_prefix, "workers": g.count, "profile": g.gpu_profile,
-                "device": g.resolved_gpu_profile()["name"], "gpus": g.gpu_count,
-                "gpu_memory_gib": g.resolved_gpu_profile()["memory_gib"],
-                "cpu_cores": g.cpu_cores, "memory_gib": g.memory_gib, "disk_gib": g.disk_gib,
-            }
-            for g in config.worker_groups
-        ],
+        "groups": groups,
         "ports": {
-            "worker_api": f"{n.api_port_base}-{n.api_port_base + total - 1}",
-            "metrics": f"{n.metrics_port_base}-{n.metrics_port_base + total - 1}",
+            "worker_api": span(n.api_port_base),
+            "metrics": span(n.metrics_port_base),
             "inference": f"{low}-{high}", "control": n.control_port,
         },
     }
@@ -346,19 +393,50 @@ def reserve_ports(config: Config, proc="/proc/sys/net/ipv4") -> str:
         )
 
 
+def is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def drop_privileges(data_dir: str):
     """Leave root after host setup; only WorkerSim's own state directory is chowned."""
-    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+    if not is_root():
         return
     path = Path(data_dir)
-    path.mkdir(parents=True, exist_ok=True)
-    for root, dirs, files in os.walk(path):
-        for name in [root, *(os.path.join(root, d) for d in dirs),
-                     *(os.path.join(root, f) for f in files)]:
-            os.chown(name, RUN_AS_UID, RUN_AS_UID)
-    os.setgroups([])
-    os.setgid(RUN_AS_UID)
-    os.setuid(RUN_AS_UID)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        for root, dirs, files in os.walk(path):
+            for name in [root, *(os.path.join(root, d) for d in dirs),
+                         *(os.path.join(root, f) for f in files)]:
+                if os.lstat(name).st_uid != RUN_AS_UID:
+                    os.lchown(name, RUN_AS_UID, RUN_AS_UID)
+        os.setgroups([])
+        os.setgid(RUN_AS_UID)
+        os.setuid(RUN_AS_UID)
+    except PermissionError as error:
+        raise RuntimeError(
+            "Started as root without the capabilities to hand over to UID 10001 "
+            "(e.g. --cap-drop ALL). Add --user 10001:10001, or keep Docker's default "
+            "capabilities."
+        ) from error
+
+
+def prepare_host(config: Config, reserve: bool) -> list[str]:
+    """One-time host setup that needs root, then continue as UID 10001.
+
+    Adds missing per-Worker IP aliases (``worker_ip_cidr``) and, if ``reserve``,
+    reserves the fleet's listener ports. Returns lines for the startup log.
+    """
+    notes = []
+    n = config.network
+    if n.worker_ip_cidr:
+        from workersim.host_network import ensure
+
+        result = ensure(n.worker_ip_cidr, len(config.workers()), n.worker_ip_interface)
+        notes.append(f"Worker IP aliases: {json.dumps(result)}")
+    if reserve:
+        notes.append(f"Host port reservation: {reserve_ports(config)}")
+    drop_privileges(config.simulation.data_dir)
+    return notes
 
 
 async def start(argv) -> int:
@@ -379,9 +457,8 @@ async def start(argv) -> int:
         return 0
     if os.environ.get(config.server.registration_token_env) is None and args.token:
         os.environ[config.server.registration_token_env] = args.token
-    if not args.no_reserve_ports:
-        log.info("Host port reservation: %s", reserve_ports(config))
-    drop_privileges(config.simulation.data_dir)
+    for note in prepare_host(config, reserve=not args.no_reserve_ports):
+        log.info("%s", note)
     log.info("Starting WorkerSim fleet: %s", json.dumps(summary))
     await Fleet(config).run()
     return 0

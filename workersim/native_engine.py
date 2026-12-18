@@ -24,7 +24,31 @@ from workersim.runtime import Record
 
 
 def _identity(item):
-    return {k: item.get(k) for k in ("id", "model_id", "group_id", "role", "restart_count")}
+    fields = ("id", "model_id", "group_id", "role", "restart_count", "worker_id")
+    return {k: item.get(k) for k in fields}
+
+
+def _fleet_port(config, slot, port):
+    """Honor published ports retained across a move, within this fleet's pool only.
+
+    GPUStack's _assign_local_ports reuses mi.port before looking at the new
+    Worker's allocation range. Separate blocks on one IP avoid initial clashes,
+    but a relocated instance can legitimately retain its old port. Never widen
+    the allowed set to cover stride gaps, control ports or a different IP.
+    """
+    if type(port) is not int:
+        return False
+    network = config.network
+    low, high = network.instance_ports_for_slot(slot)
+    if low <= port <= high:
+        return True
+    if network.worker_ip_cidr:
+        return False
+    for spec in config.workers():
+        low, high = network.instance_ports_for_slot(spec.slot)
+        if low <= port <= high:
+            return True
+    return False
 
 
 def _local_ip(ip):
@@ -76,8 +100,7 @@ async def _router_view(context, record, request):
             continue
         slot = slots[member.worker_name]
         ip = network.ip_for_slot(slot)
-        low, high = network.instance_ports_for_slot(slot)
-        if not (ip == member.worker_ip and member.port and low <= member.port <= high):
+        if ip != member.worker_ip or not _fleet_port(context.config, slot, member.port):
             continue
         if _local_ip(ip):
             candidates[f"http://{ip}:{member.port}"] = member.model_dump(mode="json")
@@ -165,12 +188,11 @@ class _Runtime:
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result()
 
     async def _open(self, record):
-        low, high = self.context.config.network.instance_ports_for_slot(self.context.spec.slot)
         metrics = (record.instance.get("named_ports") or {}).get("prometheus") or {}
         try:
             for port in {record.port, metrics.get("base", record.port)}:
-                if not port or not low <= port <= high:
-                    raise ValueError("Native engine port outside Worker allocation")
+                if not _fleet_port(self.context.config, self.context.spec.slot, port):
+                    raise ValueError("Native engine port outside fleet allocation")
                 record.listeners[port] = await listen(
                     _app(self.context, record), self.context.ip, port
                 )
@@ -252,8 +274,8 @@ class _Runtime:
 
 def install(context):
     """Install in one isolated native Worker process before creating its manager."""
+    from gpustack.worker import benchmark_manager, cache_service_manager, workload_cleaner
     from gpustack.worker import serve_manager as sm
-    from gpustack.worker import workload_cleaner
 
     runtime = _Runtime(context, sm)
     # No OS process owns these synthetic launch IDs. Never signal a host PID.
@@ -277,6 +299,14 @@ def install(context):
 
     def unsupported(*args, **kwargs):
         raise ValueError("Native simulation cannot launch managed containers")
+
+    # Keep the native watches and failure reports, but never reach a real
+    # deployment backend, including through non-model workload types.
+    benchmark_manager.multiprocessing = SimpleNamespace(Process=unsupported)
+    cache_service_manager.run_provisioning = unsupported
+    for manager in (benchmark_manager, cache_service_manager):
+        manager.get_workload = lambda *args, **kwargs: None
+        manager.delete_workload = lambda *args, **kwargs: None
 
     # Both modules import their own runtime functions. Leave the cleaner's
     # authoritative Server list, grace period and orphan decisions untouched.
