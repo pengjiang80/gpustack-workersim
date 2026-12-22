@@ -9,7 +9,7 @@ from importlib.resources import files
 
 from aiohttp import web
 
-from workersim import TARGET_VERSION, __version__
+from workersim import __version__, protocol_target
 from workersim.client import cancel_tasks
 from workersim.http_server import listen
 from workersim.state import StateStore
@@ -83,7 +83,7 @@ class Fleet:
             return web.json_response(
                 {
                     "version": __version__,
-                    "target_version": TARGET_VERSION,
+                    "target_version": protocol_target().version.removeprefix("v"),
                     "namespace": self.config.simulation.namespace,
                     "workers": [worker.summary() for worker in self.workers],
                 }

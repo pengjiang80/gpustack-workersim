@@ -8,7 +8,7 @@ import sys
 
 import aiohttp
 
-from workersim import __version__
+from workersim import __version__, protocol_target
 from workersim.config import load_config
 from workersim.fleet import Fleet
 from workersim.scenario import run_scenario
@@ -23,7 +23,7 @@ async def execute(args):
                     "valid": True,
                     "workers": len(config.workers()),
                     "gpus": sum(w.group.gpu_count for w in config.workers()),
-                    "target_version": "2.3.1",
+                    "target_version": protocol_target().version.removeprefix("v"),
                 },
                 indent=2,
             )
@@ -74,7 +74,7 @@ def main():
     if is_native_invocation(sys.argv[1:]):
         return native_main(sys.argv[1:])
     parser = argparse.ArgumentParser(
-        description="Independent CPU-only GPUStack 2.3.1 Worker simulator"
+        description="Independent CPU-only GPUStack Worker simulator"
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--config", "-c", default="configs/local.yaml")

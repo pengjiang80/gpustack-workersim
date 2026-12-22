@@ -6,6 +6,7 @@ import os
 import time
 from pathlib import Path
 
+from workersim import protocol_target
 from workersim.client import Client
 from workersim.config import GIB
 from workersim.http_server import MODEL_PATH
@@ -46,7 +47,7 @@ async def run_scenario(config, replicas, timeout, output):  # noqa: ASYNC109
     client = await admin_client(config)
     model_id = None
     report = {
-        "target": "GPUStack 2.3.1",
+        "target": f"GPUStack {protocol_target().version.removeprefix('v')}",
         "simulated_inference": True,
         "phases": [],
         "deleted": False,

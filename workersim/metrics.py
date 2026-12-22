@@ -1,4 +1,7 @@
-"""GPUStack 2.3.1 Worker exporter: node families plus the aggregator's runtime snapshot."""
+"""GPUStack Worker exporter for node, hardware and runtime observations."""
+
+from collections import Counter
+from math import isfinite
 
 from workersim.model_metrics import Family, render_families
 
@@ -30,11 +33,90 @@ _FS = (
 
 
 def _rate(used, total):
-    return round(used / total, 6) * 100 if total else 0
+    return round(used / total, 6) * 100 if used is not None and total else None
+
+
+def _gpu_identity(device):
+    uuid = device.get("uuid")
+    if not isinstance(uuid, str) or uuid.strip().lower() in ("", "unknown", "n/a", "none"):
+        return None
+    index, chip = device.get("index"), device.get("device_chip_index")
+    if any(type(value) is not int or value < 0 for value in (index, chip)):
+        return None
+    return uuid.strip(), str(chip)
+
+
+def _verified_devices(devices):
+    """Only unambiguous inventory indexes and UUID/chip pairs can carry history."""
+    indexes = Counter(device.get("index") for device in devices)
+    identities = [_gpu_identity(device) for device in devices]
+    counts = Counter(identities)
+    for device, identity in zip(devices, identities, strict=True):
+        if identity and indexes[device["index"]] == 1 and counts[identity] == 1:
+            yield device, identity
+
+
+def _hardware_families(status: dict, identity: dict) -> list[Family]:
+    """Use the same status sample and verified Worker owner for every resource."""
+    families = {}
+    descriptions = {"host": "whole worker", "filesystem": "filesystem", "gpu": "device"}
+
+    def gauge(group, key, labels, value):
+        if type(value) not in (int, float) or not isfinite(value):
+            return
+        if key.endswith("_percent") and not 0 <= value <= 100:
+            return
+        if key.endswith(("_bytes", "_watts")) and value < 0:
+            return
+        name = f"gpustack:worker_{group}_{key}"
+        if name not in families:
+            doc = f"Owner-qualified {descriptions[group]} {key}"
+            families[name] = Family(name, "gauge", doc)
+        families[name].samples.append((name, labels, value))
+
+    cpu, memory = status.get("cpu") or {}, status.get("memory") or {}
+    gauge("host", "cpu_utilization_percent", identity, cpu.get("utilization_rate"))
+    gauge("host", "memory_used_bytes", identity, memory.get("used"))
+    gauge("host", "memory_total_bytes", identity, memory.get("total"))
+
+    disks = status.get("filesystem") or []
+    mounts = Counter(disk.get("mount_point") for disk in disks)
+    for disk in disks:
+        mount = disk.get("mount_point")
+        if not mount or mounts[mount] != 1:
+            continue
+        labels = identity | {"mountpoint": mount}
+        used, total = disk.get("used"), disk.get("total")
+        gauge("filesystem", "used_bytes", labels, used)
+        gauge("filesystem", "total_bytes", labels, total)
+        if used is not None and total and total > 0:
+            gauge("filesystem", "utilization_percent", labels, 100 * used / total)
+
+    info = Family(
+        "gpustack:worker_gpu_identity",
+        "info",
+        "Owner-qualified UUID/chip to reported device index mapping",
+    )
+    families[info.name] = info
+    for device, (uuid, chip) in _verified_devices(status.get("gpu_devices") or []):
+        labels = identity | {"gpu_uuid": uuid, "gpu_chip_index": chip}
+        mapping = labels | {"gpu_index": str(device["index"])}
+        info.samples.append((info.name + "_info", mapping, 1.0))
+        memory = device.get("memory") or {}
+        gauge("gpu", "memory_used_bytes", labels, memory.get("used"))
+        gauge("gpu", "memory_total_bytes", labels, memory.get("total"))
+        # A MIG slice has its own memory, but shares the parent card's sensors.
+        if not uuid.upper().startswith("MIG-"):
+            core = device.get("core") or {}
+            gauge("gpu", "utilization_percent", labels, core.get("utilization_rate"))
+            gauge("gpu", "power_watts", labels, device.get("power_used"))
+            gauge("gpu", "temperature_celsius", labels, device.get("temperature"))
+    return [family for family in families.values() if family.samples]
 
 
 def node_families(worker) -> list[Family]:
     status = worker.status_payload()["status"]
+    dev = worker.target.is_dev
     _, allocated_vram = worker.hardware.allocated(worker.worker_id, worker.instances)
     base = {"worker_id": str(worker.worker_id), "worker_name": worker.spec.name,
             "instance": worker.ip}
@@ -50,44 +132,51 @@ def node_families(worker) -> list[Family]:
     node = {key: family(key, doc) for key, doc in _NODE}
     node["uptime_seconds"].samples.append((node["uptime_seconds"].name, base,
                                            float(status["uptime"]["uptime"])))
+    cpu, memory = status.get("cpu") or {}, status.get("memory") or {}
     for key, value in (
-        ("cpu_cores", status["cpu"]["total"]),
-        ("cpu_utilization_rate", status["cpu"]["utilization_rate"]),
-        ("memory_total_bytes", status["memory"]["total"]),
-        ("memory_used_bytes", status["memory"]["used"]),
-        ("memory_utilization_rate", _rate(status["memory"]["used"], status["memory"]["total"])),
+        ("cpu_cores", cpu.get("total")),
+        ("cpu_utilization_rate", cpu.get("utilization_rate")),
+        ("memory_total_bytes", memory.get("total")),
+        ("memory_used_bytes", memory.get("used")),
+        ("memory_utilization_rate", _rate(memory.get("used"), memory.get("total"))),
     ):
-        node[key].samples.append((node[key].name, base, float(value)))
-    # Native InfoMetricFamily("worker_node_gpu") is not prefixed with "gpustack:".
-    gpu_info = Family("worker_node_gpu", "info", "GPU information")
+        if value is not None and isfinite(value):
+            node[key].samples.append((node[key].name, base, float(value)))
+    gpu_name = "gpustack:worker_node_gpu" if dev else "worker_node_gpu"
+    gpu_info = Family(gpu_name, "info", "GPU information")
     gpu = {key: family(key, doc) for key, doc in _GPU}
-    for index, device in enumerate(status["gpu_devices"] or []):
+    unassigned = None if dev else 0
+    for index, device in enumerate(status.get("gpu_devices") or []):
         labels = base | {"gpu_index": str(index), "gpu_name": device["name"],
                          "gpu_chip_index": "0"}
-        gpu_info.samples.append(("worker_node_gpu_info", labels, 1.0))
-        memory = device["memory"]
+        gpu_info.samples.append((gpu_info.name + "_info", labels, 1.0))
+        core, memory = device.get("core") or {}, device.get("memory") or {}
         for key, value in (
-            ("gpu_cores", device["core"]["total"]),
-            ("gpu_utilization_rate", device["core"]["utilization_rate"]),
-            ("gpu_temperature_celsius", device["temperature"]),
-            ("gpu_power_limit_watts", device["power"]),
-            ("gpu_power_used_watts", device["power_used"]),
-            ("gram_total_bytes", memory["total"]),
-            ("gram_allocated_bytes", allocated_vram.get(device["index"], 0)),
-            ("gram_used_bytes", memory["used"]),
-            ("gram_utilization_rate", _rate(memory["used"], memory["total"])),
+            ("gpu_cores", core.get("total")),
+            ("gpu_utilization_rate", core.get("utilization_rate")),
+            ("gpu_temperature_celsius", device.get("temperature")),
+            ("gpu_power_limit_watts", device.get("power")),
+            ("gpu_power_used_watts", device.get("power_used")),
+            ("gram_total_bytes", memory.get("total")),
+            ("gram_allocated_bytes", allocated_vram.get(device.get("index"), unassigned)),
+            ("gram_used_bytes", memory.get("used")),
+            ("gram_utilization_rate", _rate(memory.get("used"), memory.get("total"))),
         ):
-            gpu[key].samples.append((gpu[key].name, labels, float(value)))
+            if value is not None and isfinite(value):
+                gpu[key].samples.append((gpu[key].name, labels, float(value)))
     fs = {key: family(key, doc) for key, doc in _FS}
-    for disk in status["filesystem"]:
-        labels = base | {"mountpoint": disk["mount_point"]}
+    for disk in status.get("filesystem") or []:
+        labels = base | {"mountpoint": disk.get("mount_point")}
         for key, value in (
-            ("filesystem_total_bytes", disk["total"]),
-            ("filesystem_used_bytes", disk["used"]),
-            ("filesystem_utilization_rate", _rate(disk["used"], disk["total"])),
+            ("filesystem_total_bytes", disk.get("total")),
+            ("filesystem_used_bytes", disk.get("used")),
+            ("filesystem_utilization_rate", _rate(disk.get("used"), disk.get("total"))),
         ):
-            fs[key].samples.append((fs[key].name, labels, float(value)))
-    return [os_info, kernel, *node.values(), gpu_info, *gpu.values(), *fs.values()]
+            if value is not None and isfinite(value):
+                fs[key].samples.append((fs[key].name, labels, float(value)))
+    identity = worker.hardware_identity() if dev else None
+    hardware = _hardware_families(status, identity) if identity else []
+    return [*hardware, os_info, kernel, *node.values(), gpu_info, *gpu.values(), *fs.values()]
 
 
 def simulator_families(worker) -> list[Family]:

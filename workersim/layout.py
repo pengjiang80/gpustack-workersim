@@ -121,7 +121,12 @@ def port_requests(instance, model, catalog=None):
                 )
             else:
                 raise ValueError("Unresolved PD connector port width")
-        if mode_config.get("name") == "vllm-mooncake" and role == "prefill" and mode == "external":
+        if (
+            mode_config.get("name") == "vllm-mooncake"
+            and role == "prefill"
+            and mode == "external"
+            and spec["name"] == "bootstrap"
+        ):
             count = managed_lb_parallelism(parameters, counts).dp
         requests.append((spec["name"], count))
     return requests
@@ -130,7 +135,7 @@ def port_requests(instance, model, catalog=None):
 def preparation(instance, model, base, catalog=None):
     bands, ports = {}, []
     for name, count in port_requests(instance, model, catalog):
-        if not isinstance(count, int) or count < 1:
+        if type(count) is not int or not 1 <= count <= 65536 - base - len(ports):
             raise ValueError("Invalid native port band width")
         bands[name] = {"base": base + len(ports), "count": count}
         ports.extend(range(base + len(ports), base + len(ports) + count))

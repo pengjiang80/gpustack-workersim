@@ -54,6 +54,51 @@ def config(tmp_path, monkeypatch):
     return config
 
 
+def execution_config():
+    """GPUStack schema v1 with two prefill ranks and one decode rank."""
+    engine = {
+        "backend": "vLLM",
+        "command_source": "recipe",
+        "ports": [
+            {"name": "kv_side_channel", "count": "{{data_parallel_size}}", "inject_to": "env"}
+        ],
+    }
+    return {
+        "revision": 3,
+        "spec": {
+            "disaggregation": {"mode": "vllm-nixl"},
+            "roles": [{"name": "prefill"}, {"name": "decode"}],
+        },
+        "plan": {
+            "schema_version": 1,
+            "topology": "pd",
+            "mode": "vllm-nixl",
+            "router": "vLLM Router",
+            "catalog_digest": "sha256:fixture",
+            "mode_spec": {
+                "name": "vllm-nixl",
+                "roles": {"prefill": {}, "decode": {}},
+                "router": {
+                    "protocol": "two_hop",
+                    "entrypoint": ["vllm-router"],
+                    "peers": {"style": "repeated_flag"},
+                    "membership_update": "dynamic",
+                    "membership_api": {"add": "POST /workers", "probe": "GET /workers"},
+                },
+            },
+            "roles": {
+                "prefill": engine | {"backend_parameters": ["--data-parallel-size", "2"]},
+                "decode": copy.deepcopy(engine),
+                "router": {
+                    "backend": "vLLM Router",
+                    "command_source": "recipe",
+                    "ports": [{"name": "prometheus", "count": 1, "inject_to": "args"}],
+                },
+            },
+        },
+    }
+
+
 class ControlPlane:
     def __init__(self):
         self.workers = {}
@@ -69,6 +114,8 @@ class ControlPlane:
         self.request_times = []
         self.version_requests = 0
         self.server_version = "v2.3.1"
+        self.server_commit = "458030e8"
+        self.pd_execution_configs = {}
         self.managed_reports = []
         self.reject_report = None
         self.watch_heartbeat_interval = 0.1
@@ -83,7 +130,9 @@ class ControlPlane:
         path = request.path
         if path == "/version":
             self.version_requests += 1
-            return web.json_response({"version": self.server_version, "git_commit": "458030e8"})
+            return web.json_response(
+                {"version": self.server_version, "git_commit": self.server_commit}
+            )
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
         self.api_inflight += 1
         self.max_api_inflight = max(self.max_api_inflight, self.api_inflight)
@@ -199,6 +248,13 @@ class ControlPlane:
             member = local_member(instance, worker_id)
             assert member is not None
             if request.method == "GET":
+                if path.endswith("/pd-execution-config"):
+                    revision_id = instance.get("pd_revision_id")
+                    if revision_id is None:
+                        raise web.HTTPNotFound()
+                    if revision_id not in self.pd_execution_configs:
+                        raise web.HTTPConflict()
+                    return web.json_response(self.pd_execution_configs[revision_id])
                 return web.json_response(instance)
             body = await request.json()
             if self.reject_report:

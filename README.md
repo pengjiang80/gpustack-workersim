@@ -10,6 +10,35 @@ makes real placement decisions. Hardware, model downloads and inference are simu
 
 [中文说明](README.zh-CN.md) · [Releases](https://github.com/pengjiang80/gpustack-workersim/releases)
 
+## GPUStack dev protocol image
+
+The `dev` tag targets GPUStack `63be4bf` (`v0.0.0`) with PD execution schema 1.
+On a Linux AMD64 host, pull the image and check the fleet configuration.
+
+```bash
+docker pull gpustack/workersim:dev
+docker run --rm --network none gpustack/workersim:dev \
+  --server-url http://localhost:8080 --worker-ip 127.0.0.1 \
+  --workers 20 --profile h20-141gb --dry-run
+```
+
+To build locally, run `docker build --build-arg WORKERSIM_GPUSTACK_DEV=1 -t gpustack/workersim:dev .`.
+Maintainers can publish just this tag by selecting `dev_only` in the **Publish Docker image**
+workflow. Leave `source_tag` empty and `update_latest` unchecked.
+
+Use the protocol-mode launch options below. To keep existing Worker identities,
+reuse the same Server URL, Worker name prefix, fleet namespace and data volume.
+Only one container may own the fleet at a time. For each bound P/D instance the
+simulator reads the Server's saved role configuration and port declarations.
+It simulates managed vLLM and SGLang P/D, including NIXL. E/P/D, custom Routers
+and Motor are unsupported. The default build still targets GPUStack v2.3.1.
+
+The dev image reports host, filesystem and GPU metrics for cluster, Worker
+and model resource charts using the registered Worker UUID and the owner
+verified by the Server. It suppresses these metrics if ownership is unknown.
+Engine metrics reflect simulated load. Ingress latency needs requests through
+the gateway, including streaming requests for time to first token.
+
 ## Native Workers for scheduling tests (recommended)
 
 Use this mode to reproduce scheduling delays or test prefill/decode (PD) placement on
