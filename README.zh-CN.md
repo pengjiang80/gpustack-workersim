@@ -12,15 +12,19 @@ WorkerSim 向未修改的 GPUStack Server 注册虚拟 Worker。Server 负责实
 
 ## GPUStack dev 协议模拟镜像
 
-在 Linux AMD64 主机上，为 GPUStack dev `63be4bf`（`v0.0.0`）构建支持 PD 执行计划
-schema 1 的协议模拟镜像。
+`dev` 标签适配 GPUStack `63be4bf`（`v0.0.0`），支持 PD 执行计划 schema 1。
+在 Linux AMD64 主机上拉取镜像并检查配置。
 
 ```bash
-docker build --build-arg WORKERSIM_GPUSTACK_DEV=1 -t gpustack/workersim:dev-63be4bf .
-docker run --rm --network none gpustack/workersim:dev-63be4bf \
+docker pull gpustack/workersim:dev
+docker run --rm --network none gpustack/workersim:dev \
   --server-url http://localhost:8080 --worker-ip 127.0.0.1 \
   --workers 20 --profile h20-141gb --dry-run
 ```
+
+本地构建可运行 `docker build --build-arg WORKERSIM_GPUSTACK_DEV=1 -t gpustack/workersim:dev .`。
+维护者在 **Publish Docker image** 工作流中勾选 `dev_only`，留空 `source_tag` 并保持
+`update_latest` 未勾选，即可只发布此标签。
 
 启动参数沿用下文的协议模式。升级已有集群时，复用原来的 Server URL、Worker 名称前缀、
 命名空间和数据卷，同一组 Worker 同时只能由一个容器管理。模拟器按实例读取服务端保存的

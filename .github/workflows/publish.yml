@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      dev_only:
+        description: Publish only the dev protocol image from the selected ref
+        type: boolean
+        default: false
       source_tag:
         description: Existing release tag to redistribute from its exact source (optional)
         type: string
@@ -25,7 +29,54 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  publish-dev:
+    if: github.event_name == 'workflow_dispatch' && inputs.dev_only
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'gpustack/workersim' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and check the dev protocol image
+        env:
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          UPDATE_LATEST: ${{ inputs.update_latest }}
+          WORKERSIM_GPUSTACK_DEV: '1'
+        run: |
+          test "$IMAGE" = gpustack/workersim
+          if [ -n "$SOURCE_TAG" ] || [ "$UPDATE_LATEST" != false ]; then
+            echo 'Dev publishing cannot redistribute a release or change latest'
+            exit 1
+          fi
+          version=$(python3 -c 'import workersim as w; print(w.__version__)')
+          target=$(python3 -c 'import workersim as w; print(w.protocol_target().version.lstrip("v"))')
+          commit=$(python3 -c 'import workersim as w; print(w.protocol_target().commit)')
+          docker build --platform linux/amd64 --build-arg WORKERSIM_GPUSTACK_DEV=1 \
+            --label "org.opencontainers.image.title=GPUStack WorkerSim" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "io.gpustack.target-version=$target" \
+            --label "io.gpustack.target-commit=$commit" \
+            -t "$IMAGE:dev" .
+          docker run --rm --network none --entrypoint python "$IMAGE:dev" -c \
+            'from workersim import protocol_target; t = protocol_target(); assert t.is_dev and t.pd_execution_versions == (1,)'
+          docker run --rm --network none "$IMAGE:dev" \
+            --server-url http://127.0.0.1:8080 --worker-ip 127.0.0.1 \
+            --workers 20 --profile h20-141gb --dry-run
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push the dev tag
+        run: docker push "$IMAGE:dev"
+
   publish:
+    if: ${{ !inputs.dev_only }}
     needs: checks
     permissions:
       contents: write
