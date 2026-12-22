@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
-from workersim import NATIVE_VERSION
+from workersim import protocol_target
 from workersim.client import APIError, Client, cancel_tasks
 from workersim.config import GIB
 from workersim.hardware import Hardware, local_member
@@ -35,6 +35,8 @@ ORPHAN_CLEANUP_INITIAL_DELAY = 15
 # Native ServeManager.watch_model_instances restart loop period and backoff ceiling.
 ERROR_RESTART_LOOP_SECONDS = 10
 ERROR_RESTART_MAX_DELAY = 300
+HARDWARE_IDENTITY_REFRESH_SECONDS = 15
+HARDWARE_IDENTITY_TTL_SECONDS = 30
 
 
 _WARNED_VERSIONS: set[str] = set()
@@ -53,12 +55,14 @@ def _timestamp(value):
 class VirtualWorker:
     def __init__(self, fleet, spec):
         self.fleet, self.config, self.spec = fleet, fleet.config, spec
+        self.target = protocol_target()
         self.ip = self.config.network.ip_for_slot(spec.slot)
         self.advertise_address = (
             self.ip if self.config.network.worker_ip_cidr else self.config.network.advertise_address
         )
         self.identity = dict(fleet.store.workers.get(spec.name, {}))
         self.worker_id = self.identity.get("id", 0)
+        self._hardware_identity: tuple[int, str, int | None, float] | None = None
         self.registration_token = self.identity.get("registration_token", "")
         self.hardware = Hardware(self.config, spec)
         self.runtime = Runtime(self)
@@ -85,8 +89,67 @@ class VirtualWorker:
         self.listeners = []
         self.tasks = []
 
+    def hardware_identity(self) -> dict[str, str] | None:
+        """Return labels only while this registration's verified owner is current."""
+        if self._hardware_identity is None:
+            return None
+        worker_id, uuid, owner, expires = self._hardware_identity
+        if (
+            self.worker_id != worker_id
+            or self.identity.get("worker_uuid") != uuid
+            or time.monotonic() >= expires
+        ):
+            self._hardware_identity = None
+            return None
+        return {
+            "worker_id": str(worker_id),
+            "worker_uuid": uuid,
+            "owner_principal_id": str(owner or ""),
+        }
+
+    async def refresh_hardware_identity(self) -> None:
+        """Verify ownership on the Worker API outside the Prometheus scrape path."""
+        worker_id, uuid = self.worker_id, self.identity.get("worker_uuid")
+        if (
+            type(worker_id) is not int or worker_id <= 0
+            or not isinstance(uuid, str) or not uuid.strip()
+        ):
+            self._hardware_identity = None
+            return
+        try:
+            row = await self.client.request("GET", f"/workers/{worker_id}", timeout=2)
+        except (aiohttp.ClientConnectionError, OSError, asyncio.TimeoutError):
+            # Temporary network failures may use the remaining TTL, never extend it.
+            return
+        except APIError as error:
+            if error.status < 500:
+                self._hardware_identity = None
+            return
+        except (aiohttp.ClientError, ValueError):
+            self._hardware_identity = None
+            return
+        self._hardware_identity = None
+        if (
+            not isinstance(row, dict)
+            or type(row.get("id")) is not int or row["id"] != worker_id
+            or row.get("me") is not True
+            or "owner_principal_id" not in row
+            or self.worker_id != worker_id
+            or self.identity.get("worker_uuid") != uuid
+        ):
+            return
+        owner = row["owner_principal_id"]
+        if owner is not None and (type(owner) is not int or owner <= 0):
+            return
+        self._hardware_identity = (
+            worker_id, uuid, owner, time.monotonic() + HARDWARE_IDENTITY_TTL_SECONDS
+        )
+
     def status_payload(self):
         n, g = self.config.network, self.spec.group
+        status = self.hardware.sample(self.worker_id, self.instances, self.runtime.running_ids)
+        if self.target.pd_execution_versions:
+            status["pd_execution_versions"] = list(self.target.pd_execution_versions)
         return {
             "advertise_address": self.advertise_address,
             "hostname": self.spec.name,
@@ -99,9 +162,7 @@ class VirtualWorker:
             "proxy_mode": "worker",
             "state_message": None,
             "system_reserved": {"ram": g.reserved_ram_gib * GIB, "vram": g.reserved_vram_gib * GIB},
-            "status": self.hardware.sample(
-                self.worker_id, self.instances, self.runtime.running_ids
-            ),
+            "status": status,
         }
 
     async def start(self, registration_token):
@@ -132,6 +193,10 @@ class VirtualWorker:
                 "runtime-metrics", RUNTIME_METRICS_INTERVAL, RUNTIME_METRICS_INITIAL_DELAY
             )),
         ]
+        if self.target.is_dev:
+            self.tasks.append(asyncio.create_task(self.auxiliary_reports(
+                "hardware-identity", HARDWARE_IDENTITY_REFRESH_SECONDS, 0
+            )))
         for task in self.tasks:
             task.add_done_callback(self.background_done)
         # Native heartbeat/status threads are running while the Backend manager initializes.
@@ -169,8 +234,10 @@ class VirtualWorker:
         finally:
             await probe.close()
         server = str((version or {}).get("version", "unknown"))
-        if server in (NATIVE_VERSION, "0.0.0"):
-            log.info("Version check passed: worker %s matches server %s", NATIVE_VERSION, server)
+        if server in (self.target.version, "0.0.0"):
+            log.info(
+                "Version check passed: worker %s matches server %s", self.target.version, server
+            )
             return
         if server in _WARNED_VERSIONS:
             return  # Every simulated Worker checks; one warning per container is enough.
@@ -178,7 +245,7 @@ class VirtualWorker:
         log.warning(
             "Version mismatch detected:\n  Worker version: %s\n  Server version: %s "
             "(commit: %s)\n\nPlease upgrade your worker to match the server version.",
-            NATIVE_VERSION, server, (version or {}).get("git_commit", "unknown"),
+            self.target.version, server, (version or {}).get("git_commit", "unknown"),
         )
 
     async def register(self, registration_token):
@@ -190,7 +257,7 @@ class VirtualWorker:
         try:
             body = self.status_payload() | {
                 "name": self.spec.name,
-                "worker_version": NATIVE_VERSION,
+                "worker_version": self.target.version,
                 "labels": {
                     **self.spec.group.labels,
                     "os": "Linux",
@@ -373,6 +440,8 @@ class VirtualWorker:
                 try:
                     if kind == "providers":
                         await self.client.request("GET", "/cache-providers", params={"page": 0})
+                    elif kind == "hardware-identity":
+                        await self.refresh_hardware_identity()
                     elif kind == "runtime-metrics":
                         await self.runtime_metrics.aggregate()
                     elif kind == "orphan-cleanup" and self.runtime.records:

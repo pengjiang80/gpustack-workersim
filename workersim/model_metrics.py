@@ -10,11 +10,14 @@ import math
 import time
 from dataclasses import dataclass, field
 
+from workersim import protocol_target
+
 TIME_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 TOKEN_BUCKETS = (1, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 32768)
 MS_BUCKETS = tuple(b * 1000 for b in TIME_BUCKETS)
 BYTE_BUCKETS = (1024, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864)
 MB_BUCKETS = tuple(b / 1048576 for b in BYTE_BUCKETS)
+GIB_PER_SECOND_BUCKETS = tuple(2.0**power for power in range(-10, 5))
 COUNT_BUCKETS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 # Engine version reported by the synthetic version API when a deployment does not pin one.
@@ -59,12 +62,37 @@ def render_families(families) -> str:
 
 class SyntheticTraffic:
     def __init__(self, seed, rate, *, started=None):
+        self.is_dev = protocol_target().is_dev
+        self._dispatches = {}
+        self._last_request = 0
         self.started = time.monotonic() if started is None else started
         self.rate = rate * (0.8 + seed % 5 * 0.1)
         self.phase = seed % 37 / 37 * math.tau
         self.prompt = 512 + seed % 5 * 128
         self.output = 128 + seed % 3 * 64
         self.factor = 0.8 + seed % 7 * 0.07
+
+    def router_dispatches(self, peers, requests):
+        """Round-robin new requests independently across each role's live peers."""
+        if not self.is_dev:
+            return [(peer, requests // len(peers)) for peer in peers]
+        groups = {}
+        for peer in peers:
+            groups.setdefault(peer["worker_type"], []).append(peer)
+        counts = {}
+        result = []
+        for role, members in groups.items():
+            # Membership changes only affect new dispatches. Redistributing the
+            # full history would make counters decrease when a peer joins.
+            width = len(members)
+            for index, peer in enumerate(sorted(members, key=lambda item: item["worker"])):
+                key = role, peer["worker"]
+                delta = (requests + index) // width - (self._last_request + index) // width
+                counts[key] = self._dispatches.get(key, 0) + delta
+                result.append((peer, counts[key]))
+        self._last_request = requests
+        self._dispatches = counts
+        return result
 
     def values(self, now=None):
         elapsed = max(0, (time.monotonic() if now is None else now) - self.started)
@@ -214,13 +242,31 @@ class _Builder:
         self.family(name, "counter").samples.append((name + "_total", labels, value))
 
 
-def engine_families(traffic, runtime, labels, *, role=None, now=None) -> list[Family]:
+def engine_families(traffic, runtime, labels, *, role=None, pd_mode=None, now=None) -> list[Family]:
     """One engine API's native exposition; empty for runtimes without metrics support."""
     names = _ENGINE.get(runtime)
     if traffic is None or names is None:
         return []
     requests, gauges, counters, histograms = traffic.values(now)
     out = _Builder()
+    if traffic.is_dev and runtime == "vLLM":
+        cached = int(counters["prompt_tokens_cached"])
+        counters["prompt_tokens_cached"] = counters["prefix_cache_hits"] = cached
+        remaining = counters["prompt_tokens"] - cached
+        sources = {"local_cache_hit": cached, "local_compute": remaining}
+        if role == "decode":
+            sources.update(local_compute=0, external_kv_transfer=remaining)
+        for source, count in sources.items():
+            out.counter("vllm:prompt_tokens_by_source", labels | {"source": source}, count)
+    if traffic.is_dev and runtime == "SGLang" and role in (None, "decode"):
+        # TPOT excludes the first token and its latency.
+        traffic.histogram(
+            out.family("sglang:request_time_per_output_token_seconds", "histogram"),
+            labels | {"is_streaming": "true"},
+            histograms["request_decode_time_seconds"] / (traffic.output - 1),
+            requests,
+            TIME_BUCKETS,
+        )
     for key, name in names["gauge"].items():
         value = counters.get(key, 0) if key == "request_preemptions" else gauges.get(key, 0)
         out.gauge(name, labels, value)
@@ -236,26 +282,35 @@ def engine_families(traffic, runtime, labels, *, role=None, now=None) -> list[Fa
             TOKEN_BUCKETS if tokens else TIME_BUCKETS, exact=tokens,
         )
     if role in ("prefill", "decode"):
-        _pd_engine(out, traffic, runtime, labels, requests, gauges)
+        _pd_engine(out, traffic, runtime, labels, requests, gauges, role, pd_mode)
     return list(out.families.values())
 
 
-def _pd_engine(out, traffic, runtime, labels, requests, gauges):
+def _pd_engine(out, traffic, runtime, labels, requests, gauges, role, pd_mode):
     if runtime == "vLLM":
-        # NIXL connector families, already in base units.
-        for name, average, buckets in (
-            ("vllm:nixl_bytes_transferred", 524288, BYTE_BUCKETS),
-            ("vllm:nixl_xfer_time_seconds", 0.02, TIME_BUCKETS),
-            ("vllm:nixl_post_time_seconds", 0.003, TIME_BUCKETS),
-            ("vllm:nixl_num_descriptors", 8, COUNT_BUCKETS),
+        if traffic.is_dev and pd_mode not in (None, "vllm-nixl", "vllm-mooncake"):
+            return
+        mooncake = traffic.is_dev and pd_mode == "vllm-mooncake"
+        prefix = "vllm:mooncake_" if mooncake else "vllm:nixl_"
+        # Prefill owns the lease, while Decode records the pulls.
+        if traffic.is_dev and role == "prefill":
+            out.counter(prefix + "num_kv_expired_reqs", labels, 0)
+            return
+        for suffix, average, buckets in (
+            ("bytes_transferred", 524288, BYTE_BUCKETS),
+            ("xfer_time_seconds", 0.02, TIME_BUCKETS),
+            ("post_time_seconds", 0.003, TIME_BUCKETS),
+            ("num_descriptors", 8, COUNT_BUCKETS),
         ):
-            traffic.histogram(out.family(name, "histogram"), labels, average, requests, buckets)
-        for name in (
-            "vllm:nixl_num_failed_transfers",
-            "vllm:nixl_num_kv_expired_reqs",
-            "vllm:nixl_num_failed_notifications",
-        ):
-            out.counter(name, labels, 0)
+            if mooncake and suffix == "post_time_seconds":
+                continue
+            family = out.family(prefix + suffix, "histogram")
+            traffic.histogram(family, labels, average, requests, buckets)
+        out.counter(prefix + "num_failed_transfers", labels, 0)
+        if not traffic.is_dev:
+            out.counter(prefix + "num_kv_expired_reqs", labels, 0)
+        error = "num_failed_recvs" if mooncake else "num_failed_notifications"
+        out.counter(prefix + error, labels, 0)
     elif runtime == "SGLang":
         for name, value in (
             ("sglang:num_prefill_bootstrap_queue_reqs", 1 if traffic.rate else 0),
@@ -271,14 +326,32 @@ def _pd_engine(out, traffic, runtime, labels, requests, gauges):
             "sglang:num_prefill_retries",
         ):
             out.counter(name, labels, 0)
-        # SGLang reports PD transfer time in milliseconds and volume in megabytes.
+        # Decode always records the handshake and allocation. A sender whose
+        # connector reports no size has no transfer observations.
+        if traffic.is_dev and role == "prefill" and pd_mode not in (None, "sglang-nixl"):
+            return
+        volume_mb, latency_ms = 0.5, 20
         for name, average, buckets in (
             ("sglang:kv_transfer_bootstrap_ms", 20, MS_BUCKETS),
-            ("sglang:kv_transfer_latency_ms", 20, MS_BUCKETS),
+            ("sglang:kv_transfer_latency_ms", latency_ms, MS_BUCKETS),
             ("sglang:kv_transfer_alloc_ms", 2, MS_BUCKETS),
-            ("sglang:kv_transfer_total_mb", 0.5, MB_BUCKETS),
+            ("sglang:kv_transfer_total_mb", volume_mb, MB_BUCKETS),
         ):
+            if traffic.is_dev and role == "decode" and name in (
+                "sglang:kv_transfer_latency_ms", "sglang:kv_transfer_total_mb"
+            ):
+                continue
             traffic.histogram(out.family(name, "histogram"), labels, average, requests, buckets)
+        if traffic.is_dev and role == "prefill":
+            # Size and duration vary together for each synthetic transfer.
+            traffic.histogram(
+                out.family("sglang:kv_transfer_speed_gb_s", "histogram"),
+                labels,
+                (volume_mb / 1024) / (latency_ms / 1000),
+                requests,
+                GIB_PER_SECOND_BUCKETS,
+                exact=True,
+            )
 
 
 def router_families(traffic, runtime, labels, peers=(), *, now=None) -> list[Family]:
@@ -289,10 +362,10 @@ def router_families(traffic, runtime, labels, peers=(), *, now=None) -> list[Fam
     out = _Builder()
     if runtime == "vLLM":
         out.counter("vllm_router_pd_requests", labels, requests)
-        for peer in peers:
+        for peer, dispatched in traffic.router_dispatches(peers, requests):
             peer_labels = labels | {"worker": "http://" + peer["worker"]}
             kind = peer["worker_type"]
-            out.counter(f"vllm_router_pd_{kind}_requests", peer_labels, requests // len(peers))
+            out.counter(f"vllm_router_pd_{kind}_requests", peer_labels, dispatched)
             if kind == "decode":
                 out.counter("vllm_router_pd_decode_errors", peer_labels, 0)
         traffic.histogram(
@@ -300,7 +373,7 @@ def router_families(traffic, runtime, labels, peers=(), *, now=None) -> list[Fam
             labels, 2, requests, TIME_BUCKETS,
         )
         return list(out.families.values())
-    _smg(out, traffic, labels, peers, requests)
+    _smg(out, traffic, labels, peers, requests, pd=True)
     traffic.histogram(
         out.family("smg_router_request_duration_seconds", "histogram"),
         labels, 2, requests, TIME_BUCKETS,
@@ -323,9 +396,14 @@ def _peer(peer):
     return {"worker": "http://" + peer["worker"], "worker_type": peer["worker_type"]}
 
 
-def _smg(out, traffic, labels, peers, requests):
+def _smg(out, traffic, labels, peers, requests, *, pd=False):
     out.counter("smg_router_requests", labels, requests)
+    # The PD gateway reports selections per role, and active requests per URL.
+    if pd and traffic.is_dev:
+        for role in sorted({peer["worker_type"] for peer in peers}):
+            out.counter("smg_worker_selection", labels | {"worker_type": role}, requests)
     for peer in peers:
         peer_labels = labels | _peer(peer)
-        out.counter("smg_worker_selection", peer_labels, requests // max(1, len(peers)))
+        if not (pd and traffic.is_dev):
+            out.counter("smg_worker_selection", peer_labels, requests // len(peers))
         out.gauge("smg_worker_requests_active", peer_labels, 1 if traffic.rate else 0)

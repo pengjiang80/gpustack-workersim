@@ -10,6 +10,27 @@ WorkerSim 向未修改的 GPUStack Server 注册虚拟 Worker。Server 负责实
 
 [English](README.md) · [Releases](https://github.com/pengjiang80/gpustack-workersim/releases)
 
+## GPUStack dev 协议模拟镜像
+
+在 Linux AMD64 主机上，为 GPUStack dev `63be4bf`（`v0.0.0`）构建支持 PD 执行计划
+schema 1 的协议模拟镜像。
+
+```bash
+docker build --build-arg WORKERSIM_GPUSTACK_DEV=1 -t gpustack/workersim:dev-63be4bf .
+docker run --rm --network none gpustack/workersim:dev-63be4bf \
+  --server-url http://localhost:8080 --worker-ip 127.0.0.1 \
+  --workers 20 --profile h20-141gb --dry-run
+```
+
+启动参数沿用下文的协议模式。升级已有集群时，复用原来的 Server URL、Worker 名称前缀、
+命名空间和数据卷，同一组 Worker 同时只能由一个容器管理。模拟器按实例读取服务端保存的
+角色配置和端口声明，支持 vLLM 和 SGLang 托管的 P/D 模拟（含 NIXL），暂不支持 E/P/D、
+自定义 Router 和 Motor。默认构建仍适配 GPUStack v2.3.1。
+
+dev 镜像会用注册时的 Worker UUID 和服务端确认的归属上报主机、磁盘和 GPU 指标，
+供集群、Worker 和模型部署的资源图表使用。归属无法确认时，模拟器会停止上报这组指标。
+引擎指标来自模拟负载。网关入口延迟需要实际经过网关的请求，首 Token 延迟还需要流式请求。
+
 ## 用原生 Worker 复测调度（推荐）
 
 复现 GPUStack **v2.3.1** 的调度延迟或测试预填充与解码分离（PD）时，建议使用原生模式。

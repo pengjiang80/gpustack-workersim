@@ -7,7 +7,6 @@ from pathlib import PurePosixPath
 
 from aiohttp import web
 
-from workersim import NATIVE_VERSION, TARGET_COMMIT
 from workersim.metrics import render, render_raw
 from workersim.model_metrics import render_families
 from workersim.router import membership, registered_peers
@@ -71,7 +70,9 @@ def worker_app(worker) -> web.Application:
         return web.json_response("ok")
 
     async def version(request):
-        return web.json_response({"version": NATIVE_VERSION, "git_commit": TARGET_COMMIT})
+        return web.json_response(
+            {"version": worker.target.version, "git_commit": worker.target.commit}
+        )
 
     async def files(request):
         path = request.query.get("path", "")

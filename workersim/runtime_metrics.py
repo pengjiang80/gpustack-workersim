@@ -540,11 +540,19 @@ def source_families(record, source, model=None, *, now=None):
     if source.kind == "sglang_smg":
         return gateway_families(record.traffic, {}, peers(record), now=now)
     if instance.get("role") == "router":
+        runtime = {
+            "vLLM Router": "vLLM",
+            "SGLang Model Gateway": "SGLang",
+            "sgl-router": "SGLang",
+        }.get(runtime, runtime)
         return router_families(record.traffic, runtime, {}, peers(record), now=now)
     labels = {"model_name": served}
     if runtime == "vLLM":
         labels["engine"] = str(source.dp_rank or 0)
-    return engine_families(record.traffic, runtime, labels, role=instance.get("role"), now=now)
+    return engine_families(
+        record.traffic, runtime, labels, role=instance.get("role"), now=now,
+        pd_mode=((record.model or {}).get("disaggregation") or {}).get("mode"),
+    )
 
 
 def peers(record):

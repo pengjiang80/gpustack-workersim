@@ -13,6 +13,7 @@ from workersim.hardware import local_member
 from workersim.http_server import engine_app, listen
 from workersim.layout import effective_model, members, observation, preparation, workload_plan
 from workersim.model_metrics import SyntheticTraffic
+from workersim.pd_execution import load_pd_execution
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ class Record:
     listeners: dict = field(default_factory=dict)
     reserved: set = field(default_factory=set)
     model: dict = field(default_factory=dict)
+    pd_catalog: list[dict] | None = None
     component_stopped: set = field(default_factory=set)
     online: object = None
     injected_failure: str | None = None
@@ -98,7 +100,10 @@ class Runtime:
             key = instance["id"]
             generation = instance.get("restart_count") or 0
             record = self.records.get(key)
-            if record and record.generation != generation:
+            if record and (
+                record.generation != generation
+                or record.instance.get("pd_revision_id") != instance.get("pd_revision_id")
+            ):
                 await self.forget(key)
                 record = None
             if record is None:
@@ -184,6 +189,8 @@ class Runtime:
             self.worker.instances.pop(record.instance["id"], None)
             return None
         self.worker.instances[latest["id"]] = latest
+        if latest.get("pd_revision_id") != record.instance.get("pd_revision_id"):
+            return None
         record.instance = latest
         return latest
 
@@ -228,6 +235,19 @@ class Runtime:
         return True
 
     async def load_model(self, record):
+        if record.instance.get("pd_revision_id") is not None:
+            if not self.worker.target.pd_execution_versions:
+                raise ValueError("A bound PD plan requires the dev WorkerSim protocol")
+            try:
+                record.model, record.pd_catalog = await load_pd_execution(
+                    self.worker.client, record.instance
+                )
+            except APIError as error:
+                if error.status == 404:
+                    # The assignment can still exist when its configuration is missing.
+                    raise ValueError("The bound PD execution plan is unavailable") from error
+                raise
+            return
         # The snapshot is immutable for a generation; fetch the role definitions once.
         try:
             model = self.worker.watch_caches["models"].get(record.instance["model_id"])
@@ -268,8 +288,11 @@ class Runtime:
         if primary and not managed(instance) and (occupied or conflicts(plan)):
             restore = False
         if not restore:
+            catalog = record.pd_catalog
+            if catalog is None:
+                catalog = self.worker.fleet.pd_catalog
             for base in range(low, high + 1):
-                candidate = preparation(instance, record.model, base, self.worker.fleet.pd_catalog)
+                candidate = preparation(instance, record.model, base, catalog)
                 if max(candidate["ports"]) > high:
                     break
                 if not conflicts(candidate) and not any(
